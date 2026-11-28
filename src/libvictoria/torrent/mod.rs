@@ -3,7 +3,7 @@ mod peer;
 mod piece;
 mod transfer;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use rand::seq::SliceRandom;
 use sha1::{Digest, Sha1};
 use std::{
@@ -131,10 +131,10 @@ impl Torrent {
         let mut pairs = url.query_pairs();
         let xt = pairs
             .find(|(n, _)| n == "xt")
-            .ok_or(anyhow!("magnet link has no trackers"))?;
+            .context("magnet link has no trackers")?;
         let dn = pairs
             .find(|(n, _)| n == "dn")
-            .ok_or(anyhow!("magnet link has no display name"))?;
+            .context("magnet link has no display name")?;
         let display_name = dn.1.into_owned();
 
         let info_hash = Hash::from_xt(&xt.1)?;
@@ -172,7 +172,7 @@ impl Torrent {
         let (metainfo, metadata_bytes) = Metainfo::from_bytes(&file)?;
         info!("Parsed metainfo");
 
-        let metadata_bytes = metadata_bytes.ok_or(anyhow!("No metadata in metainfo"))?;
+        let metadata_bytes = metadata_bytes.context("No metadata in metainfo")?;
         let metadata = Metadata::from_bytes(&metadata_bytes)?;
         info!("Parsed metadata");
 
@@ -250,7 +250,7 @@ impl Torrent {
             let metadata_piece = Piece::new(None, METADATA_BLOCK_SIZE, 0, info_hash, false);
             let display_name = path
                 .file_stem()
-                .ok_or(anyhow!("No file name to use as display name"))?
+                .context("No file name to use as display name")?
                 .to_string_lossy()
                 .to_string();
 
@@ -735,9 +735,7 @@ impl Torrent {
             MetadataMessage::Reject { index } => {
                 if self.transfer.is_none() {
                     let who_downloading = self.metadata.who_downloading(index);
-                    if let Some(who) = who_downloading
-                        && who == peer_id
-                    {
+                    if who_downloading.is_some_and(|w| w == peer_id) {
                         self.metadata.reject(index, *peer_id);
                         self.peers
                             .entry(*peer_id)

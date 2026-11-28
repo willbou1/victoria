@@ -6,11 +6,10 @@ use std::{
     array,
     collections::{HashMap, HashSet},
     net::{SocketAddr, SocketAddrV4, SocketAddrV6},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    select,
-    sync::{mpsc, watch},
+    fs, io::AsyncWriteExt, select, sync::{mpsc, watch}
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info_span, warn};
@@ -222,6 +221,32 @@ impl<A: std::hash::Hash + Eq + Copy> RoutingTable<A> {
     }
 }
 
+impl<A, const L: usize> From<&RoutingTable<A>> for Vec<u8>
+where
+    A: std::hash::Hash + Eq + Copy + CompactSocketAddr<L>,
+{
+    fn from(table: &RoutingTable<A>) -> Self {
+        let mut bytes = Vec::new();
+        bytes.extend(table.id.as_ref());
+        for bucket in &table.buckets {
+            bytes.push(bucket.nodes.len() as u8);
+            for (id, node) in &bucket.nodes {
+                bytes.extend(id.as_ref());
+                bytes.push(node.addrs.len() as u8);
+                for (addr, stats) in &node.addrs {
+                    bytes.extend(addr.to_compact());
+                    bytes.push(stats.num_failed_queries as u8);
+                    let secs_since_epoch = ((SystemTime::now() - stats.last_sent.elapsed())
+                        .duration_since(UNIX_EPOCH)?)
+                    .as_secs();
+                    bytes.extend(secs_since_epoch.to_be_bytes());
+                }
+            }
+        }
+        bytes
+    }
+}
+
 #[derive(Debug)]
 struct InfoHashEntry {
     visited_ids: HashSet<(NodeId, bool)>,
@@ -350,6 +375,7 @@ impl DHTManager {
                         self.current_secret = Secret::random();
                     },
                     _ = self.cancel.cancelled() => {
+                        self.save().await?;
                         break;
                     },
                     message = self.dht.receive() => match message {
@@ -364,19 +390,27 @@ impl DHTManager {
                         }
                     },
                     event = self.rx.recv() => match event {
-                        Some(event) => {
-                            let cancel = self.cancel.clone();
-                            select! {
-                                _ = cancel.cancelled() => break,
-                                result = self.handle_event(event) => result?,
-                            }
-                        },
+                        Some(event) => self.handle_event(event).await?,
                         None => break,
                     }
                 };
             }
             Ok(())
         }.instrument(span.clone()).await
+    }
+
+    async fn save(&self) -> Result<()> {
+        let path = self.config_rx.borrow().data_path.join("dht");
+        fs::create_dir_all(&path.parent().unwrap()).await?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .await?;
+        file.write_all(&Vec::from(self.routing_table_4)).await?;
+        file.write_all(&Vec::from(self.routing_table_6)).await?;
+        Ok(())
     }
 
     async fn maintain(&mut self) -> Result<()> {

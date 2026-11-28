@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Error, Result};
 use std::collections::HashMap;
 
 use bencodedit::{BencodeValue, accessor::BencodeAccessor};
@@ -23,8 +23,10 @@ pub enum MetadataMessage {
     },
 }
 
-impl MetadataMessage {
-    pub fn from_bytes(encoded: &[u8]) -> Result<Self> {
+impl TryFrom<&[u8]> for MetadataMessage {
+    type Error = Error;
+
+    fn try_from(encoded: &[u8]) -> Result<Self> {
         || -> Result<_> {
             let decoded = BencodeValue::from_bytes(encoded)?;
             let root = BencodeAccessor::new(&decoded.0);
@@ -45,17 +47,19 @@ impl MetadataMessage {
             })
         }()
         .context("while parsing metadata message")
-    }
+   }
+}
 
-    pub fn into_bytes(self) -> Vec<u8> {
+impl From<MetadataMessage> for Vec<u8> {
+    fn from(message: MetadataMessage) -> Self {
         use BencodeValue::*;
-        match self {
-            Self::Request { index } => Dictionary(HashMap::from([
+        match message {
+            MetadataMessage::Request { index } => Dictionary(HashMap::from([
                 (Vec::from(b"msg_type"), Integer(0)),
                 (Vec::from(b"piece"), Integer(index as i64)),
             ]))
             .to_bytes(),
-            Self::Data {
+            MetadataMessage::Data {
                 index,
                 total_size,
                 piece,
@@ -69,7 +73,7 @@ impl MetadataMessage {
                 ret.extend(piece);
                 ret
             }
-            Self::Reject { index } => Dictionary(HashMap::from([
+            MetadataMessage::Reject { index } => Dictionary(HashMap::from([
                 (Vec::from(b"msg_type"), Integer(2)),
                 (Vec::from(b"piece"), Integer(index as i64)),
             ]))

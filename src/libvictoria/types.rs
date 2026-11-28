@@ -1,6 +1,6 @@
 use std::{collections::HashSet, str::FromStr};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use rand::{Rng, RngExt, rng};
 use std::{
     fmt,
@@ -78,7 +78,7 @@ impl Hash {
     pub fn from_xt(xt: &str) -> Result<Self> {
         let bytes = xt
             .strip_prefix("urn:btih:")
-            .ok_or(anyhow!("Only the btih format is supported for xt"))?
+            .context("Only the btih format is supported for xt")?
             .parse()?;
         Ok(bytes)
     }
@@ -121,12 +121,13 @@ impl NodeId {
 }
 impl_id!(NodeId);
 
-pub trait SocketAddrV4Ext {
-    fn from_compact(compact: &[u8; 6]) -> SocketAddrV4;
-    fn from_compact_list(compact: &[u8]) -> Result<Vec<SocketAddrV4>>;
-    fn to_compact(&self) -> [u8; 6];
+pub trait CompactSocketAddr<const L: usize>: Sized {
+    fn from_compact(compact: &[u8; L]) -> Self;
+    fn from_compact_list(compact: &[u8]) -> Result<Vec<Self>>;
+    fn to_compact(&self) -> [u8; L];
 }
-impl SocketAddrV4Ext for SocketAddrV4 {
+
+impl CompactSocketAddr<6> for SocketAddrV4 {
     fn from_compact(compact: &[u8; 6]) -> Self {
         Self::new(
             Ipv4Addr::from_octets(compact[..4].try_into().unwrap()),
@@ -152,12 +153,7 @@ impl SocketAddrV4Ext for SocketAddrV4 {
     }
 }
 
-pub trait SocketAddrV6Ext {
-    fn from_compact(compact: &[u8; 18]) -> SocketAddrV6;
-    fn from_compact_list(compact: &[u8]) -> Result<Vec<SocketAddrV6>>;
-    fn to_compact(&self) -> [u8; 18];
-}
-impl SocketAddrV6Ext for SocketAddrV6 {
+impl CompactSocketAddr<18> for SocketAddrV6 {
     fn from_compact(compact: &[u8; 18]) -> Self {
         let ip = Ipv6Addr::from_octets(compact[..16].try_into().unwrap());
         let port = u16::from_be_bytes(compact[16..18].try_into().unwrap());
@@ -260,7 +256,7 @@ impl Endpoint {
             Self::Hostname { host, port } => tokio::net::lookup_host((host.as_str(), *port))
                 .await?
                 .next()
-                .ok_or(anyhow!("Failed to resolve hostname {host}"))?,
+                .context("Failed to resolve hostname {host}")?,
         })
     }
 }

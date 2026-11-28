@@ -120,7 +120,7 @@ pub async fn request_udp(
         url.split("//")
             .nth(1)
             .and_then(|path| path.split("/").next())
-            .ok_or(anyhow!("Malformed UDP tracker URL {url}"))?,
+            .context("Malformed UDP tracker URL {url}")?,
     )
     .await?;
 

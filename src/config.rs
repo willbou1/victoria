@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -17,8 +17,8 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub async fn read() -> Result<Self> {
-        let base_dirs = BaseDirs::new().ok_or(anyhow!("Can't get base directories"))?;
-        let user_dirs = UserDirs::new().ok_or(anyhow!("Can't get user directories"))?;
+        let base_dirs = BaseDirs::new().context("Can't get base directories")?;
+        let user_dirs = UserDirs::new().context("Can't get user directories")?;
         let config_path = base_dirs.config_dir().join("victoria").join("config.toml");
         fs::create_dir_all(&config_path.parent().unwrap()).await?;
         if !fs::try_exists(&config_path).await? {
@@ -26,7 +26,7 @@ impl AppConfig {
                 data_path: base_dirs.data_dir().join("victoria").join("torrents"),
                 download_path: user_dirs
                     .download_dir()
-                    .ok_or(anyhow!("Can't find download directory"))?
+                    .context("Can't find download directory")?
                     .join("victoria"),
                 bit_torrent: BitTorrentConfig::default(),
                 dht: DHTConfig::default(),
@@ -40,7 +40,7 @@ impl AppConfig {
 
     pub async fn write(&self) -> Result<()> {
         let config_path = BaseDirs::new()
-            .ok_or(anyhow!("Can't get base directories"))?
+            .context("Can't get base directories")?
             .config_dir()
             .join("victoria")
             .join("config.toml");

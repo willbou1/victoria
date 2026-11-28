@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -91,10 +91,10 @@ pub enum Message {
     },
 }
 
-impl Message {
-    pub fn into_bytes(self) -> Vec<u8> {
-        match self {
-            Self::ExtensionHandshake {
+impl From<Message> for Vec<u8> {
+    fn from(message: Message) -> Self {
+        match message {
+            Message::ExtensionHandshake {
                 extensions,
                 client,
                 max_requests,
@@ -132,8 +132,12 @@ impl Message {
             _ => Vec::new(),
         }
     }
+}
 
-    pub fn from_extension_handshake_bytes(encoded: &[u8]) -> Result<Self> {
+impl TryFrom<&[u8]> for Message {
+    type Error = Error;
+
+    fn try_from(encoded: &[u8]) -> Result<Self> {
         || -> Result<_> {
             let root_val = BencodeValue::from_bytes(encoded)?.0;
             let root = BencodeAccessor::new(&root_val);
@@ -514,17 +518,17 @@ impl BitTorrent {
             msg @ Message::ExtensionHandshake { .. } => {
                 payload.push(20);
                 payload.push(0);
-                payload.extend(msg.into_bytes());
+                payload.extend(Vec::from(msg));
             }
             Message::Metadata(msg) => {
                 payload.push(20);
                 payload.push(*extensions.lock().await.get("ut_metadata").unwrap());
-                payload.extend(msg.into_bytes());
+                payload.extend(Vec::from(msg));
             }
             Message::PEX(msg) => {
                 payload.push(20);
                 payload.push(*extensions.lock().await.get("ut_pex").unwrap());
-                payload.extend(msg.into_bytes());
+                payload.extend(Vec::from(msg));
             }
         }
 
@@ -701,8 +705,7 @@ impl BitTorrent {
                 );
                 match payload[0] {
                     0 => {
-                        let msg = Message::from_extension_handshake_bytes(&payload[1..])
-                            .map_err(|e| anyhow!("{e}"))?;
+                        let msg = (&payload[1..]).try_into()?;
                         if let Message::ExtensionHandshake {
                             extensions: new, ..
                         } = &msg
@@ -711,12 +714,8 @@ impl BitTorrent {
                         }
                         msg
                     }
-                    Self::PEX_ID => Message::PEX(
-                        PEXMessage::from_bytes(&payload[1..]).map_err(|e| anyhow!("{e}"))?,
-                    ),
-                    Self::METADATA_ID => Message::Metadata(
-                        MetadataMessage::from_bytes(&payload[1..]).map_err(|e| anyhow!("{e}"))?,
-                    ),
+                    Self::PEX_ID => Message::PEX((&payload[1..]).try_into()?),
+                    Self::METADATA_ID => Message::Metadata((&payload[1..]).try_into()?),
                     _ => Message::UnsupportedExtension {
                         type_byte: payload[0],
                     },

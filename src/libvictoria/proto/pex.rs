@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, Error};
 use std::{collections::HashMap, net::SocketAddr};
 
 use bencodedit::{BencodeValue, accessor::BencodeAccessor};
@@ -13,8 +13,10 @@ pub struct PEXMessage {
     pub dropped: Vec<Endpoint>,
 }
 
-impl PEXMessage {
-    pub fn from_bytes(encoded: &[u8]) -> Result<Self> {
+impl TryFrom<&[u8]> for PEXMessage {
+    type Error = Error;
+
+    fn try_from(encoded: &[u8]) -> Result<Self> {
         || -> Result<_> {
             let root_val = BencodeValue::from_bytes(encoded)?.0;
             let root = BencodeAccessor::new(&root_val);
@@ -56,7 +58,7 @@ impl PEXMessage {
             }
             if let Some(dropped6_bytes) = &root.optional(b"dropped6")? {
                 dropped.extend(
-                    Endpoint::from_compact_4_list(dropped6_bytes.as_bytes()?)
+                    Endpoint::from_compact_6_list(dropped6_bytes.as_bytes()?)
                         .map_err(|e| dropped6_bytes.wrap_err(e))?,
                 );
             }
@@ -65,8 +67,10 @@ impl PEXMessage {
         }()
         .context("while parsing PEX message")
     }
+}
 
-    pub fn into_bytes(self) -> Vec<u8> {
+impl From<PEXMessage> for Vec<u8> {
+    fn from(message: PEXMessage) -> Self {
         use BencodeValue::*;
         let mut added4 = Vec::new();
         let mut added6 = Vec::new();
@@ -74,7 +78,7 @@ impl PEXMessage {
         let mut flags6 = Vec::new();
         let mut dropped4 = Vec::new();
         let mut dropped6 = Vec::new();
-        for added in &self.added {
+        for added in &message.added {
             for endpoint in &added.endpoints {
                 match endpoint {
                     Endpoint::Addr(SocketAddr::V4(v4)) => {
@@ -89,7 +93,7 @@ impl PEXMessage {
                 }
             }
         }
-        for dropped in &self.dropped {
+        for dropped in &message.dropped {
             match dropped {
                 Endpoint::Addr(SocketAddr::V4(v4)) => dropped4.extend(v4.to_compact()),
                 Endpoint::Addr(SocketAddr::V6(v6)) => dropped6.extend(v6.to_compact()),

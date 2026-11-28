@@ -2224,6 +2224,7 @@ dependencies = [
  "reqwest",
  "serde",
  "sha1",
+ "thiserror",
  "tokio",
  "tokio-util",
  "toml",

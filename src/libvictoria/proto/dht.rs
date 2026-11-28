@@ -559,6 +559,10 @@ impl QueryRecord {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Reply to unsolicited message")]
+struct UnsolicitedResponse;
+
 pub struct DHT {
     id: NodeId,
     socket: UdpSocket,
@@ -591,25 +595,31 @@ impl DHT {
     }
 
     pub async fn receive(&mut self) -> Result<(SocketAddr, Message, Option<Query>)> {
-        let (size, addr) = self.socket.recv_from(&mut self.buffer).await?;
-        let addr = Self::real_addr(addr);
-        let mut ret_query = None;
-        let message = Message::from_bytes(
-            &self.buffer[..size],
-            |root, message_type, transaction_id| match message_type {
-                'q' => MessageType::from_bencode(root, addr.is_ipv6()),
-                'r' | 'e' => match self.queries.remove(transaction_id) {
-                    Some(QueryRecord { query, .. }) => {
-                        ret_query = Some(query.clone());
-                        MessageType::from_bencode(root, addr.is_ipv6())
-                    }
-                    .context(format!("Associated with {query:?}")),
-                    None => Err(anyhow!("Reply to unsolicited messag")),
+        loop {
+            let (size, addr) = self.socket.recv_from(&mut self.buffer).await?;
+            let addr = Self::real_addr(addr);
+            let mut ret_query = None;
+            let message = Message::from_bytes(
+                &self.buffer[..size],
+                |root, message_type, transaction_id| match message_type {
+                    'q' => MessageType::from_bencode(root, addr.is_ipv6()),
+                    'r' | 'e' => match self.queries.remove(transaction_id) {
+                        Some(QueryRecord { query, .. }) => {
+                            ret_query = Some(query.clone());
+                            MessageType::from_bencode(root, addr.is_ipv6())
+                        }
+                        .context(format!("Associated with {query:?}")),
+                        None => Err(UnsolicitedResponse.into()),
+                    },
+                    c => Err(anyhow!("Unsupported message type  {c}")),
                 },
-                c => Err(anyhow!("Unsupported message type  {c}")),
-            },
-        )?;
-        Ok((addr, message, ret_query))
+            );
+            match message {
+                Ok(message) => return Ok((addr, message, ret_query)),
+                Err(e) if e.downcast_ref::<UnsolicitedResponse>().is_some() => continue,
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     pub async fn query(&mut self, addr: SocketAddr, query: Query) -> Result<()> {

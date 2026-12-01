@@ -29,13 +29,13 @@ impl whodatrow::theme::TableTheme for Theme {
 impl whodatrow::theme::HistogramTheme for Theme {
     fn shade(level: f64) -> Self {
         if level < 0.25 {
-            Self::Base(0x0b)
-        } else if level < 0.5 {
-            Self::Base(0x0a)
-        } else if level < 0.75 {
-            Self::Base(0x0d)
-        } else {
             Self::Base(0x09)
+        } else if level < 0.5 {
+            Self::Base(0x0d)
+        } else if level < 0.75 {
+            Self::Base(0x0a)
+        } else {
+            Self::Base(0x0b)
         }
     }
 }

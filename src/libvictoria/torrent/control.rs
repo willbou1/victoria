@@ -2,7 +2,7 @@ use std::{
     array,
     collections::{HashMap, HashSet},
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::libvictoria::{bitfield::Bitfield, metainfo::Metadata, types::*};
@@ -228,11 +228,15 @@ pub struct DHTNodeInfo {}
 #[derive(Debug)]
 pub struct DHTBucketInfo {
     pub nodes: Vec<DHTNodeInfo>,
+    pub last_changed: Instant,
 }
 
 impl Default for DHTBucketInfo {
     fn default() -> Self {
-        Self { nodes: Vec::new() }
+        Self {
+            nodes: Vec::new(),
+            last_changed: Instant::now(),
+        }
     }
 }
 

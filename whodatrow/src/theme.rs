@@ -12,5 +12,5 @@ pub trait TableTheme: Theme {
 }
 
 pub trait HistogramTheme: Theme {
-    fn shade(level: f64) -> Self;
+    fn shade(shade: f64) -> Self;
 }

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

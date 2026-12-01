@@ -554,8 +554,6 @@ impl Transfer {
             info!("Recovering");
             let mut file = fs::OpenOptions::new()
                 .read(true)
-                .write(true)
-                .create(true)
                 .open(&path)
                 .await?;
             let mut bytes = vec![0; metadata.num_pieces.div_ceil(8)];

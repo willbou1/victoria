@@ -544,15 +544,17 @@ impl Response {
 }
 
 pub struct QueryRecord {
-    at: Instant,
-    addr: SocketAddr,
-    query: Query,
+    pub at: Instant,
+    pub addr: SocketAddr,
+    pub to_id: Option<NodeId>,
+    pub query: Query,
 }
 
 impl QueryRecord {
-    pub fn new(addr: SocketAddr, query: Query) -> Self {
+    pub fn new(to_id: Option<NodeId>, addr: SocketAddr, query: Query) -> Self {
         Self {
             at: Instant::now(),
+            to_id,
             addr,
             query,
         }
@@ -622,11 +624,11 @@ impl DHT {
         }
     }
 
-    pub async fn query(&mut self, addr: SocketAddr, query: Query) -> Result<()> {
+    pub async fn query(&mut self, to_id: Option<NodeId>, addr: SocketAddr, query: Query) -> Result<TransactionId> {
         let transaction_id: [u8; 2] = rng().random();
         self.queries.insert(
             transaction_id.to_vec(),
-            QueryRecord::new(addr, query.clone()),
+            QueryRecord::new(to_id, addr, query.clone()),
         );
         self.socket
             .send_to(
@@ -639,7 +641,7 @@ impl DHT {
                 addr,
             )
             .await?;
-        Ok(())
+        Ok(transaction_id.to_vec())
     }
 
     pub async fn respond(

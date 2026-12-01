@@ -1,12 +1,16 @@
-use std::{collections::HashSet, str::FromStr};
+use std::{
+    collections::HashSet,
+    str::FromStr,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, anyhow};
+use bencodedit::{BencodeValue, accessor::BencodeAccessor};
 use rand::{Rng, RngExt, rng};
 use std::{
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
 };
-use bencodedit::{BencodeValue, accessor::BencodeAccessor};
 pub type ClientVersion = Vec<u8>;
 pub const CLIENT_VERSION: &'static [u8; 4] = &[b'L', b'V', 0, 0]; // libvictoria
 
@@ -122,6 +126,8 @@ impl NodeId {
 impl_id!(NodeId);
 
 pub trait CompactSocketAddr<const L: usize>: Sized {
+    const COMPACT_LEN: usize = L;
+
     fn from_compact(compact: &[u8; L]) -> Self;
     fn from_compact_list(compact: &[u8]) -> Result<Vec<Self>>;
     fn to_compact(&self) -> [u8; L];
@@ -218,7 +224,8 @@ impl Endpoint {
             compact
                 .try_into()
                 .map_err(|_| anyhow!("A compact IpV4 needs to be 6 bytes long"))?,
-        ).into())
+        )
+        .into())
     }
 
     pub fn from_compact_6(compact: &[u8]) -> Result<Self> {
@@ -226,7 +233,8 @@ impl Endpoint {
             compact
                 .try_into()
                 .map_err(|_| anyhow!("A compact IpV6 needs to be 6 bytes long"))?,
-        ).into())
+        )
+        .into())
     }
 
     pub fn from_compact_4_list(compact: &[u8]) -> Result<Vec<Self>> {
@@ -449,4 +457,24 @@ pub enum DiscoveryMechanism {
     DHT,
     Tracker,
     Ingoing,
+}
+
+pub trait InstantExt: Sized {
+    fn as_secs_since_epoch(&self) -> Result<u64>;
+    fn from_secs_since_epoch(secs_since_epoch: u64) -> Result<Self>;
+}
+
+impl InstantExt for Instant {
+    fn as_secs_since_epoch(&self) -> Result<u64> {
+        let timestamp = SystemTime::now()
+            .checked_sub(self.elapsed())
+            .ok_or_else(|| anyhow!("Instant is too far in the past"))?;
+        Ok(timestamp.duration_since(UNIX_EPOCH).unwrap().as_secs())
+    }
+
+    fn from_secs_since_epoch(secs_since_epoch: u64) -> Result<Self> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let age = now.saturating_sub(secs_since_epoch);
+        Ok(Instant::now() - Duration::from_secs(age))
+    }
 }

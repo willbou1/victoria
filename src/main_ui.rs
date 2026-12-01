@@ -21,9 +21,8 @@ use tokio::{
     select,
     sync::watch,
 };
-use tracing::warn;
 
-use crate::{config::AppConfig, theme::Theme};
+use crate::config::AppConfig;
 
 use super::{
     libvictoria::{TorrentClient, torrent::control::*},
@@ -74,7 +73,7 @@ impl MainUI {
             config_rx,
             config_tx,
 
-            histogram: Histogram::new(4),
+            histogram: Histogram::new(4, Some(8)),
             table: Table::new(2),
             state: TableState::new::<Progress>(true),
             scroll: 0,
@@ -301,20 +300,8 @@ impl MainUI {
                     let mut frame = self.table.render(rows.iter().map(|r| &**r), &mut self.state, width).to_string();
 
                     if let Some(dht_info) = self.client.dht_info() {
-                        let mut buckets: Vec<_> = dht_info
-                            .buckets_4
-                            .as_ref()
-                            .iter()
-                            .map(|b| b.nodes.len())
-                            .collect();
-                        frame.push_str(&self.histogram.render::<Theme>(buckets, width));
-                        buckets = dht_info
-                            .buckets_6
-                            .as_ref()
-                            .iter()
-                            .map(|b| b.nodes.len())
-                            .collect();
-                        frame.push_str(&self.histogram.render::<Theme>(buckets, width));
+                        frame.push_str(&self.histogram.render(dht_info.buckets_4.iter(), width));
+                        frame.push_str(&self.histogram.render(dht_info.buckets_6.iter(), width));
                     }
 
                     frame = frame

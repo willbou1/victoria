@@ -1,11 +1,12 @@
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
+    time::Duration,
 };
 
 use super::libvictoria::{torrent::control::*, types::*};
 use super::{theme::Theme, util::*};
-use whodatrow::*;
+use whodatrow::{histogram::Point, *};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum ProgressSection {
@@ -434,11 +435,7 @@ impl Row for PieceProgress {
                 alignment: Right,
                 value: |piece, _| piece.num_verification_failures.to_string(),
                 theme: Some(|piece| {
-                    if piece.num_verification_failures > 0 {
-                        Theme::Base(9)
-                    } else {
-                        Theme::Base(7)
-                    }
+                    (piece.num_verification_failures > 0).then_some(Theme::Base(9))
                 }),
                 ..Column::DEFAULT
             },
@@ -632,5 +629,18 @@ impl Row for Progress {
                 },
             },
         ]
+    }
+}
+
+impl Point for DHTBucketInfo {
+    type Theme = Theme;
+
+    fn value(&self) -> usize {
+        self.nodes.len()
+    }
+
+    fn shade(&self) -> f64 {
+        self.last_changed.elapsed().as_secs_f64()
+            / Duration::from_mins(15).as_secs_f64()
     }
 }

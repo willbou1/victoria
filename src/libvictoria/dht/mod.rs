@@ -1,251 +1,32 @@
+mod routing_table;
+
 use anyhow::Result;
 use bencodedit::{BencodeError, BencodeErrorKind};
 use rand::{RngExt, rng};
 use sha1::Digest;
 use std::{
-    array,
     collections::{HashMap, HashSet},
     net::{SocketAddr, SocketAddrV4, SocketAddrV6},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::{
-    fs, io::AsyncWriteExt, select, sync::{mpsc, watch}
+    fs,
+    io::{AsyncReadExt, AsyncWriteExt},
+    select,
+    sync::{mpsc, watch},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info_span, warn};
 
 use super::{
+    dht::routing_table::*,
     proto::dht::*,
     torrent::{
         Event,
-        control::{Config, DHTInfo, DHTNodeInfo},
+        control::{Config, DHTInfo},
     },
     types::*,
 };
-
-const GOOD_INTERVAL: Duration = Duration::from_mins(1);
-#[derive(Debug)]
-struct EndpointStatistics {
-    last_sent: Instant,
-    num_failed_queries: usize,
-}
-
-impl Default for EndpointStatistics {
-    fn default() -> Self {
-        Self {
-            last_sent: Instant::now(),
-            num_failed_queries: 0,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct Node<A> {
-    id: NodeId,
-    pub addrs: HashMap<A, EndpointStatistics>,
-}
-
-impl<A: std::hash::Hash + Eq + Copy> Node<A> {
-    pub fn new(id: NodeId, addr: A) -> Self {
-        Self {
-            id,
-            addrs: HashMap::from([(addr, EndpointStatistics::default())]),
-        }
-    }
-
-    pub fn add_addr(&mut self, addr: A) {
-        self.addrs.entry(addr).or_default();
-    }
-
-    pub fn refresh_addr(&mut self, addr: A) {
-        self.addrs
-            .entry(addr)
-            .and_modify(|e| e.last_sent = Instant::now());
-    }
-
-    pub fn fail_addr(&mut self, addr: A) {
-        self.addrs
-            .entry(addr)
-            .and_modify(|e| e.num_failed_queries += 1);
-    }
-
-    pub fn best_addr(&self) -> Option<A> {
-        self.addrs
-            .iter()
-            .min_by(|a, b| {
-                a.1.num_failed_queries
-                    .cmp(&b.1.num_failed_queries)
-                    .then(b.1.last_sent.cmp(&a.1.last_sent))
-            })
-            .map(|(addr, _)| *addr)
-    }
-}
-
-#[derive(Debug)]
-struct Bucket<A> {
-    nodes: HashMap<NodeId, Node<A>>,
-    last_changed: Instant,
-}
-
-impl<A: std::hash::Hash + Eq + Copy> Bucket<A> {
-    const MAX_NUM_NODES_PER_BUCKET: usize = 8;
-
-    pub fn is_full(&self) -> bool {
-        self.nodes.len() >= Self::MAX_NUM_NODES_PER_BUCKET
-    }
-
-    pub fn is_maintainable(&self) -> bool {
-        !self.is_full()
-    }
-
-    pub fn len(&self) -> usize {
-        self.nodes.len()
-    }
-
-    pub fn add_addr(&mut self, id: NodeId, addr: A) -> bool {
-        let mut exists = false;
-        if let Some(node) = self.nodes.get_mut(&id) {
-            node.add_addr(addr);
-            exists = true;
-        }
-        if exists {
-            self.refresh_addr(&id, addr);
-            return false;
-        }
-        if !self.is_full() {
-            self.last_changed = Instant::now();
-            self.nodes.insert(id, Node::new(id, addr));
-            return true;
-        }
-        return false;
-    }
-
-    pub fn refresh_addr(&mut self, node_id: &NodeId, addr: A) {
-        if let Some(node) = self.nodes.get_mut(node_id) {
-            node.refresh_addr(addr);
-            self.last_changed = Instant::now();
-        }
-    }
-
-    pub fn fail_addr(&mut self, node_id: &NodeId, addr: A) {
-        if let Some(node) = self.nodes.get_mut(node_id) {
-            node.fail_addr(addr);
-        }
-    }
-}
-
-impl<A> Default for Bucket<A> {
-    fn default() -> Self {
-        Self {
-            nodes: HashMap::new(),
-            last_changed: Instant::now(),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct RoutingTable<A> {
-    id: NodeId,
-    buckets: [Bucket<A>; 160],
-}
-
-impl<A: std::hash::Hash + Eq + Copy> RoutingTable<A> {
-    fn new(id: NodeId) -> Self {
-        Self {
-            id,
-            buckets: array::from_fn(|_| Bucket::default()),
-        }
-    }
-
-    fn get_bucket_mut(&mut self, node_id: &NodeId) -> Option<&mut Bucket<A>> {
-        let prefix_length = node_id.kademlia(&self.id).prefix_length();
-        if prefix_length == 160 {
-            return None;
-        }
-        Some(&mut self.buckets[prefix_length as usize])
-    }
-
-    pub fn add_addr(&mut self, id: NodeId, addr: A) -> Option<u8> {
-        let prefix_length = id.kademlia(&self.id).prefix_length();
-        if prefix_length == 160 {
-            return None;
-        }
-        self.buckets[prefix_length as usize]
-            .add_addr(id, addr)
-            .then_some(prefix_length)
-    }
-
-    pub fn get_maintainable(&self, num: usize) -> Vec<u8> {
-        let maintainable: Vec<_> = self
-            .buckets
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.is_maintainable())
-            .map(|(b, _)| b as u8)
-            .collect();
-        let mut scored: Vec<_> = maintainable
-            .into_iter()
-            .map(|m| {
-                (
-                    m,
-                    (8 - self.buckets[m as usize].len()) + rand::rng().random_range(0..18),
-                )
-            })
-            .collect();
-        scored.sort_unstable_by_key(|&(_, score)| score);
-        scored.into_iter().map(|(m, _)| m).rev().take(num).collect()
-    }
-
-    pub fn get_closest_nodes(&self, id: &impl AsRef<[u8; 20]>, num: usize) -> HashMap<NodeId, A> {
-        let mut nodes: Vec<_> = self.buckets.iter().flat_map(|b| b.nodes.values()).collect();
-        nodes.sort_unstable_by_key(|n| n.id.kademlia(id));
-        nodes
-            .iter()
-            .filter_map(|n| n.best_addr().map(|a| (n.id, a)))
-            .take(num)
-            .collect()
-    }
-
-    pub fn get_closest_addrs(&self, id: &impl AsRef<[u8; 20]>, num: usize) -> HashSet<A> {
-        self.get_closest_nodes(id, num).into_values().collect()
-    }
-
-    pub fn refresh_addr(&mut self, node_id: &NodeId, addr: A) {
-        self.get_bucket_mut(node_id)
-            .map(|b| b.refresh_addr(node_id, addr));
-    }
-
-    pub fn fail_addr(&mut self, node_id: &NodeId, addr: A) {
-        self.get_bucket_mut(node_id)
-            .map(|b| b.fail_addr(node_id, addr));
-    }
-}
-
-impl<A, const L: usize> From<&RoutingTable<A>> for Vec<u8>
-where
-    A: std::hash::Hash + Eq + Copy + CompactSocketAddr<L>,
-{
-    fn from(table: &RoutingTable<A>) -> Self {
-        let mut bytes = Vec::new();
-        bytes.extend(table.id.as_ref());
-        for bucket in &table.buckets {
-            bytes.push(bucket.nodes.len() as u8);
-            for (id, node) in &bucket.nodes {
-                bytes.extend(id.as_ref());
-                bytes.push(node.addrs.len() as u8);
-                for (addr, stats) in &node.addrs {
-                    bytes.extend(addr.to_compact());
-                    bytes.push(stats.num_failed_queries as u8);
-                    let secs_since_epoch = ((SystemTime::now() - stats.last_sent.elapsed())
-                        .duration_since(UNIX_EPOCH)?)
-                    .as_secs();
-                    bytes.extend(secs_since_epoch.to_be_bytes());
-                }
-            }
-        }
-        bytes
-    }
-}
 
 #[derive(Debug)]
 struct InfoHashEntry {
@@ -335,13 +116,22 @@ impl DHTManager {
         config_rx: watch::Receiver<Config>,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel(100);
-        let (info_tx, info_rx) = watch::channel(DHTInfo::default());
         let node_id = config_rx.borrow().node_id;
         let dht_port = config_rx.borrow().dht_port;
+        let (mut routing_table_4, mut routing_table_6) = Self::load(node_id, &config_rx).await?;
+        let (info_tx, info_rx) = watch::channel(DHTInfo::default());
+        routing_table_4.set_notifier({
+            let tx = info_tx.clone();
+            move |f| tx.send_modify(|i| f(&mut i.buckets_4))
+        });
+        routing_table_6.set_notifier({
+            let tx = info_tx.clone();
+            move |f| tx.send_modify(|i| f(&mut i.buckets_6))
+        });
         Ok(Self {
             dht: DHT::bind(node_id, dht_port).await?,
-            routing_table_4: RoutingTable::new(node_id),
-            routing_table_6: RoutingTable::new(node_id),
+            routing_table_4,
+            routing_table_6,
             id: node_id,
             tx,
             rx,
@@ -363,6 +153,7 @@ impl DHTManager {
         async {
             let mut secret_interval = tokio::time::interval(Self::SECRET_INTERVAL);
             let mut maintenance_interval = tokio::time::interval(Self::MAINTENANCE_INTERVAL);
+            let mut tick_interval = tokio::time::interval(Duration::from_secs(1));
             maintenance_interval.tick().await;
             loop {
                 select! {
@@ -370,9 +161,11 @@ impl DHTManager {
                         self.maintain().await?;
                     },
                     _ = secret_interval.tick() => {
-                        warn!("{:?}", self.info_hashes);
                         self.previous_secret = Some(self.current_secret);
                         self.current_secret = Secret::random();
+                    },
+                    _ = tick_interval.tick() => {
+                        self.tick();
                     },
                     _ = self.cancel.cancelled() => {
                         self.save().await?;
@@ -399,6 +192,27 @@ impl DHTManager {
         }.instrument(span.clone()).await
     }
 
+    fn tick(&mut self) {
+        for (_, record) in self.dht.get_timeouts() {
+            if let Some(to_id) = record.to_id {
+                match record.addr {
+                    SocketAddr::V4(v4) => {
+                        self.routing_table_4.fail_addr(&to_id, v4);
+                        if matches!(record.query, Query::Ping) {
+                            self.routing_table_4.ping_failed(&to_id, v4);
+                        }
+                    }
+                    SocketAddr::V6(v6) => {
+                        self.routing_table_6.fail_addr(&to_id, v6);
+                        if matches!(record.query, Query::Ping) {
+                            self.routing_table_6.ping_failed(&to_id, v6);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     async fn save(&self) -> Result<()> {
         let path = self.config_rx.borrow().data_path.join("dht");
         fs::create_dir_all(&path.parent().unwrap()).await?;
@@ -408,9 +222,45 @@ impl DHTManager {
             .truncate(true)
             .open(&path)
             .await?;
-        file.write_all(&Vec::from(self.routing_table_4)).await?;
-        file.write_all(&Vec::from(self.routing_table_6)).await?;
+        let mut bytes = Vec::from(&self.routing_table_4);
+        file.write_u16_le(bytes.len() as u16).await?;
+        file.write_all(&bytes).await?;
+        bytes = Vec::from(&self.routing_table_6);
+        file.write_u16_le(bytes.len() as u16).await?;
+        file.write_all(&bytes).await?;
         Ok(())
+    }
+
+    async fn load(
+        id: NodeId,
+        config_rx: &watch::Receiver<Config>,
+    ) -> Result<(RoutingTable<SocketAddrV4>, RoutingTable<SocketAddrV6>)> {
+        let path = config_rx.borrow().data_path.join("dht");
+        if !fs::try_exists(&path).await? {
+            return Ok((RoutingTable::new(id), RoutingTable::new(id)));
+        }
+
+        let mut file = fs::File::open(&path).await?;
+        let read_table = async |file: &mut fs::File| -> Result<Vec<u8>> {
+            let len = file.read_u16_le().await? as usize;
+            let mut bytes = vec![0; len];
+            file.read_exact(&mut bytes).await?;
+            Ok(bytes)
+        };
+
+        let bytes = read_table(&mut file).await?;
+        let mut routing_table_4 = RoutingTable::<SocketAddrV4>::try_from(&bytes[..])?;
+        if routing_table_4.id != id {
+            routing_table_4 = RoutingTable::new(id);
+        }
+
+        let bytes = read_table(&mut file).await?;
+        let mut routing_table_6 = RoutingTable::<SocketAddrV6>::try_from(&bytes[..])?;
+        if routing_table_6.id != id {
+            routing_table_6 = RoutingTable::new(id);
+        }
+
+        Ok((routing_table_4, routing_table_6))
     }
 
     async fn maintain(&mut self) -> Result<()> {
@@ -418,16 +268,12 @@ impl DHTManager {
             let target = self.id.random_with_prefix_length(inactive);
             debug!("Performing maintenance for {target} of {}", self.id);
             self.discovered_ids.remove(&target);
-            for addr in self
-                .routing_table_4
-                .get_closest_addrs(&target, 8)
-                .into_iter()
-                .map(SocketAddr::V4)
-            {
+            for (id, addr) in self.routing_table_4.get_closest_nodes(&target, 8) {
                 let _ = self
                     .dht
                     .query(
-                        addr,
+                        Some(id),
+                        SocketAddr::V4(addr),
                         Query::FindNode {
                             target,
                             want_nodes: WantNodes::new(true, true),
@@ -440,16 +286,12 @@ impl DHTManager {
             let target = self.id.random_with_prefix_length(inactive);
             debug!("Performing maintenance for {target} of {}", self.id);
             self.discovered_ids.remove(&target);
-            for addr in self
-                .routing_table_6
-                .get_closest_addrs(&target, 8)
-                .into_iter()
-                .map(SocketAddr::V6)
-            {
+            for (id, addr) in self.routing_table_6.get_closest_nodes(&target, 8) {
                 let _ = self
                     .dht
                     .query(
-                        addr,
+                        Some(id),
+                        SocketAddr::V6(addr),
                         Query::FindNode {
                             target,
                             want_nodes: WantNodes::new(true, true),
@@ -585,6 +427,12 @@ impl DHTManager {
                     SocketAddr::V6(v6) => self.routing_table_6.refresh_addr(&id, v6),
                 }
                 match query.unwrap() {
+                    Query::Ping => {
+                        match addr {
+                            SocketAddr::V4(v4) => self.routing_table_4.ping_succeeded(&id, v4),
+                            SocketAddr::V6(v6) => self.routing_table_6.ping_succeeded(&id, v6),
+                        }
+                    }
                     Query::FindNode { target, want_nodes } => {
                         if let Some(nodes) = response.nodes {
                             self.find_nodes(id, addr, target, nodes, response.token)
@@ -613,24 +461,24 @@ impl DHTManager {
         Ok(())
     }
 
-    fn add_addr(&mut self, id: NodeId, addr: SocketAddr) {
+    async fn add_addr(&mut self, id: NodeId, addr: SocketAddr) {
         match addr {
             SocketAddr::V4(v4) => {
-                if let Some(prefix_length) = self.routing_table_4.add_addr(id, v4) {
-                    self.info_tx.send_modify(|info| {
-                        info.buckets_4[prefix_length as usize]
-                            .nodes
-                            .push(DHTNodeInfo {});
-                    });
+                if let Some(pr) = self.routing_table_4.add_addr(id, v4) {
+                    warn!("PRV4 {pr:?}");
+                    let _ = self
+                        .dht
+                        .query(Some(pr.id), SocketAddr::V4(pr.addr), Query::Ping)
+                        .await;
                 }
             }
             SocketAddr::V6(v6) => {
-                if let Some(prefix_length) = self.routing_table_6.add_addr(id, v6) {
-                    self.info_tx.send_modify(|info| {
-                        info.buckets_6[prefix_length as usize]
-                            .nodes
-                            .push(DHTNodeInfo {});
-                    });
+                if let Some(pr) = self.routing_table_6.add_addr(id, v6) {
+                    warn!("PRV6 {pr:?}");
+                    let _ = self
+                        .dht
+                        .query(Some(pr.id), SocketAddr::V6(pr.addr), Query::Ping)
+                        .await;
                 }
             }
         };
@@ -651,7 +499,7 @@ impl DHTManager {
         }
 
         let mut closest = true;
-        self.add_addr(id, addr.clone());
+        self.add_addr(id, addr.clone()).await;
         for info in nodes {
             if !self
                 .discovered_ids
@@ -672,6 +520,7 @@ impl DHTManager {
                         let _ = self
                             .dht
                             .query(
+                                Some(info.id),
                                 addr,
                                 Query::FindNode {
                                     target,
@@ -691,6 +540,7 @@ impl DHTManager {
             let bit_torrent_port = self.config_rx.borrow().bit_torrent_port;
             self.dht
                 .query(
+                    Some(id),
                     addr,
                     Query::AnnouncePeer {
                         implied_port: false,
@@ -712,7 +562,7 @@ impl DHTManager {
         nodes: Vec<NodeInfo>,
     ) -> Result<()> {
         let v6 = addr.is_ipv6();
-        self.add_addr(id, addr);
+        self.add_addr(id, addr).await;
 
         let kademlia = id.kademlia(&info_hash);
         let prefix_length = kademlia.prefix_length();
@@ -743,6 +593,7 @@ impl DHTManager {
                         let _ = self
                             .dht
                             .query(
+                                Some(info.id),
                                 addr,
                                 Query::GetPeers {
                                     info_hash,
@@ -766,6 +617,7 @@ impl DHTManager {
                     let _ = self
                         .dht
                         .query(
+                            None,
                             addr,
                             Query::FindNode {
                                 target: self.id,
@@ -778,16 +630,12 @@ impl DHTManager {
             InfoHashRequest(info_hash, tx) => {
                 debug!("Received info hash request {info_hash}");
                 self.info_hashes.insert(info_hash, InfoHashEntry::new(tx));
-                for addr in self
-                    .routing_table_4
-                    .get_closest_addrs(&info_hash, 8)
-                    .into_iter()
-                    .map(SocketAddr::V4)
-                {
+                for (id, addr) in self.routing_table_4.get_closest_nodes(&info_hash, 8) {
                     let _ = self
                         .dht
                         .query(
-                            addr,
+                            Some(id),
+                            SocketAddr::V4(addr),
                             Query::GetPeers {
                                 info_hash,
                                 want_nodes: WantNodes::new(true, false),
@@ -795,16 +643,12 @@ impl DHTManager {
                         )
                         .await;
                 }
-                for addr in self
-                    .routing_table_6
-                    .get_closest_addrs(&info_hash, 8)
-                    .into_iter()
-                    .map(SocketAddr::V6)
-                {
+                for (id, addr) in self.routing_table_6.get_closest_nodes(&info_hash, 8) {
                     let _ = self
                         .dht
                         .query(
-                            addr,
+                            Some(id),
+                            SocketAddr::V6(addr),
                             Query::GetPeers {
                                 info_hash,
                                 want_nodes: WantNodes::new(false, true),

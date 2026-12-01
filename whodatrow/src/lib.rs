@@ -64,7 +64,7 @@ pub struct Column<R: Row> {
     pub flex: Option<usize>,
     pub total: Option<fn(&[&R]) -> String>,
     pub value: fn(&R, width: Option<usize>) -> String,
-    pub theme: Option<fn(&R) -> R::Theme>,
+    pub theme: Option<fn(&R) -> Option<R::Theme>>,
 }
 
 pub struct TextSubSection<R: Row> {
@@ -522,7 +522,7 @@ where
                     .collect::<Vec<_>>(),
                 &R::columns()
                     .iter()
-                    .map(|c| c.theme.map(|t| t(row)).unwrap_or(theme))
+                    .map(|c| c.theme.and_then(|t| t(row)).unwrap_or(theme))
                     .collect::<Vec<_>>(),
                 row_state.marked,
             );

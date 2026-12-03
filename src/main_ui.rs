@@ -3,8 +3,8 @@ use bencodedit::{BencodeValue, accessor::BencodeAccessor};
 use crossterm::{
     cursor::MoveTo,
     event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
-        MouseButton, MouseEvent, MouseEventKind,
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+        KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     },
     execute, terminal,
 };
@@ -279,8 +279,11 @@ impl MainUI {
                 _ = interval.tick() => {
                     while event::poll(Duration::ZERO)? {
                         match event::read()? {
-                            Event::Key(e) => if self.handle_key_event(e).await? {
-                                break 'main;
+                            // ANSI only supports key presses so let's only care about that
+                            Event::Key(e) if e.kind == KeyEventKind::Press => {
+                                if self.handle_key_event(e).await? {
+                                    break 'main;
+                                }
                             },
                             Event::Mouse(e) => self.handle_mouse_event(e),
                             _ => continue,

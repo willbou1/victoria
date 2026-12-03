@@ -543,6 +543,7 @@ impl Response {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct QueryRecord {
     pub at: Instant,
     pub addr: SocketAddr,
@@ -573,7 +574,7 @@ pub struct DHT {
 }
 
 impl DHT {
-    const TIMEOUT: Duration = Duration::from_secs(10);
+    const TIMEOUT: Duration = Duration::from_secs(5);
 
     fn real_addr(addr: SocketAddr) -> SocketAddr {
         match addr {
@@ -596,36 +597,41 @@ impl DHT {
         })
     }
 
-    pub async fn receive(&mut self) -> Result<(SocketAddr, Message, Option<Query>)> {
+    pub async fn receive(&mut self) -> Result<(SocketAddr, Message, Option<QueryRecord>)> {
         loop {
             let (size, addr) = self.socket.recv_from(&mut self.buffer).await?;
             let addr = Self::real_addr(addr);
-            let mut ret_query = None;
+            let mut ret_record = None;
             let message = Message::from_bytes(
                 &self.buffer[..size],
                 |root, message_type, transaction_id| match message_type {
                     'q' => MessageType::from_bencode(root, addr.is_ipv6()),
                     'r' | 'e' => match self.queries.remove(transaction_id) {
-                        Some(QueryRecord { query, .. }) => {
-                            ret_query = Some(query.clone());
+                        Some(record@QueryRecord { addr: to_addr, .. }) if addr == to_addr => {
+                            ret_record = Some(record.clone());
                             MessageType::from_bencode(root, addr.is_ipv6())
                         }
-                        .context(format!("Associated with {query:?}")),
-                        None => Err(UnsolicitedResponse.into()),
+                        .context(format!("Associated with {record:?}")),
+                        _ => Err(UnsolicitedResponse.into()),
                     },
                     c => Err(anyhow!("Unsupported message type  {c}")),
                 },
             );
             match message {
-                Ok(message) => return Ok((addr, message, ret_query)),
+                Ok(message) => return Ok((addr, message, ret_record)),
                 Err(e) if e.downcast_ref::<UnsolicitedResponse>().is_some() => continue,
                 Err(e) => return Err(e),
             }
         }
     }
 
-    pub async fn query(&mut self, to_id: Option<NodeId>, addr: SocketAddr, query: Query) -> Result<TransactionId> {
-        let transaction_id: [u8; 2] = rng().random();
+    pub async fn query(
+        &mut self,
+        to_id: Option<NodeId>,
+        addr: SocketAddr,
+        query: Query,
+    ) -> Result<TransactionId> {
+        let transaction_id: [u8; 4] = rng().random();
         self.queries.insert(
             transaction_id.to_vec(),
             QueryRecord::new(to_id, addr, query.clone()),

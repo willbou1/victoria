@@ -12,5 +12,7 @@ pub trait TableTheme: Theme {
 }
 
 pub trait HistogramTheme: Theme {
+    const SPECIAL: Self;
+
     fn shade(shade: f64) -> Self;
 }

@@ -643,4 +643,8 @@ impl Point for DHTBucketInfo {
         self.last_changed.elapsed().as_secs_f64()
             / Duration::from_mins(15).as_secs_f64()
     }
+
+    fn special(&self) -> bool {
+        self.evicting
+    }
 }

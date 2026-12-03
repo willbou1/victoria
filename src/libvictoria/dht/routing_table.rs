@@ -1,12 +1,12 @@
 use anyhow::{Error, Result, anyhow};
 use rand::RngExt;
-use tracing::warn;
 use std::{
     array,
     collections::{HashMap, HashSet},
     net::{SocketAddrV4, SocketAddrV6},
     time::{Duration, Instant},
 };
+use tracing::warn;
 
 use crate::libvictoria::{
     torrent::control::{DHTBucketInfo, DHTNodeInfo},
@@ -133,7 +133,8 @@ impl<A: std::hash::Hash + Eq + Copy> Bucket<A> {
     }
 
     pub fn is_maintainable(&self) -> bool {
-        !self.is_full() || self.last_changed.elapsed() > Self::STALE_INTERVAL
+        !self.is_full()
+            || (self.last_changed.elapsed() > Self::STALE_INTERVAL && self.eviction.is_none())
     }
 
     pub fn len(&self) -> usize {
@@ -187,16 +188,18 @@ impl<A: std::hash::Hash + Eq + Copy> Bucket<A> {
         }
     }
 
-    pub fn ping_succeeded(&mut self, node_id: &NodeId, addr: A) {
+    pub fn ping_succeeded(&mut self, node_id: &NodeId, addr: A) -> bool {
         if let Some(eviction) = &self.eviction
             && eviction.id == *node_id
             && eviction.pinged_addr == addr
         {
             self.eviction = None;
+            return true;
         }
+        false
     }
 
-    pub fn ping_failed(&mut self, node_id: &NodeId, addr: A) -> Option<PingRequest<A>> {
+    pub fn ping_failed(&mut self, node_id: &NodeId, addr: A) -> (bool, Option<PingRequest<A>>) {
         if let Some(eviction) = &mut self.eviction
             && eviction.id == *node_id
             && eviction.pinged_addr == addr
@@ -208,10 +211,13 @@ impl<A: std::hash::Hash + Eq + Copy> Bucket<A> {
                 .and_then(|n| n.addr_but(&eviction.tried_addrs))
             {
                 eviction.pinged_addr = next_addr;
-                return Some(PingRequest {
-                    id: eviction.id,
-                    addr: eviction.pinged_addr,
-                });
+                return (
+                    false,
+                    Some(PingRequest {
+                        id: eviction.id,
+                        addr: eviction.pinged_addr,
+                    }),
+                );
             } else {
                 warn!("Eviction replaced node");
                 self.nodes.remove(&eviction.id);
@@ -219,10 +225,10 @@ impl<A: std::hash::Hash + Eq + Copy> Bucket<A> {
                     self.add_addr(id, addr);
                 }
                 self.eviction = None;
-                return None;
+                return (true, None);
             }
         }
-        None
+        (false, None)
     }
 
     fn most_suspicious(&self) -> Option<NodeId> {
@@ -280,6 +286,7 @@ impl<A: std::hash::Hash + Eq + Copy> RoutingTable<A> {
         notifier(&mut |buckets| {
             buckets.iter_mut().enumerate().for_each(|(b, bucket)| {
                 *bucket = DHTBucketInfo {
+                    evicting: false,
                     last_changed: self.buckets[b].last_changed,
                     nodes: self.buckets[b]
                         .nodes
@@ -306,12 +313,16 @@ impl<A: std::hash::Hash + Eq + Copy> RoutingTable<A> {
             return None;
         }
         let (was_added, ping_request) = self.buckets[prefix_length].add_addr(id, addr);
-        if let Some(notifier) = &self.notifier
-            && was_added
-        {
+        if let Some(notifier) = &self.notifier {
             notifier(&mut |buckets| {
-                buckets[prefix_length].nodes.push(DHTNodeInfo {});
-                buckets[prefix_length].last_changed = Instant::now();
+                let bucket = &mut buckets[prefix_length];
+                if was_added {
+                    bucket.nodes.push(DHTNodeInfo {});
+                    bucket.last_changed = Instant::now();
+                }
+                if ping_request.is_some() {
+                    bucket.evicting = true;
+                }
             });
         }
         ping_request
@@ -363,13 +374,41 @@ impl<A: std::hash::Hash + Eq + Copy> RoutingTable<A> {
     }
 
     pub fn ping_succeeded(&mut self, node_id: &NodeId, addr: A) {
-        self.get_bucket_mut(node_id)
-            .map(|b| b.ping_succeeded(node_id, addr));
+        if self
+            .get_bucket_mut(node_id)
+            .map(|b| b.ping_succeeded(node_id, addr))
+            .unwrap_or(false)
+        {
+            if let Some(notifier) = &self.notifier {
+                let prefix_length = node_id.kademlia(&self.id).prefix_length() as usize;
+                notifier(&mut |buckets| {
+                    let bucket = &mut buckets[prefix_length];
+                    bucket.evicting = false;
+                });
+            }
+        }
     }
 
     pub fn ping_failed(&mut self, node_id: &NodeId, addr: A) -> Option<PingRequest<A>> {
-        self.get_bucket_mut(node_id)
-            .and_then(|b| b.ping_failed(node_id, addr))
+        if let Some((was_evicted, ping_request)) = self
+            .get_bucket_mut(node_id)
+            .map(|b| b.ping_failed(node_id, addr))
+        {
+            if let Some(notifier) = &self.notifier {
+                let prefix_length = node_id.kademlia(&self.id).prefix_length() as usize;
+                notifier(&mut |buckets| {
+                    let bucket = &mut buckets[prefix_length];
+                    if was_evicted {
+                        bucket.last_changed = Instant::now();
+                    }
+                    if ping_request.is_none() {
+                        bucket.evicting = false;
+                    }
+                });
+            }
+            return ping_request;
+        }
+        None
     }
 }
 

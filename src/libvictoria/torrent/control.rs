@@ -229,6 +229,7 @@ pub struct DHTNodeInfo {}
 pub struct DHTBucketInfo {
     pub nodes: Vec<DHTNodeInfo>,
     pub last_changed: Instant,
+    pub evicting: bool,
 }
 
 impl Default for DHTBucketInfo {
@@ -236,6 +237,7 @@ impl Default for DHTBucketInfo {
         Self {
             nodes: Vec::new(),
             last_changed: Instant::now(),
+            evicting: false,
         }
     }
 }

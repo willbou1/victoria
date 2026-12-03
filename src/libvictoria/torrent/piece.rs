@@ -81,13 +81,14 @@ impl Piece {
     }
 
     pub fn from_slice(
+        index: Option<usize>,
         block_size: usize,
         hash: Hash,
         data: &[u8],
         downloaded_bitfield: Option<&Bitfield>,
     ) -> Self {
         let mut blocks = Vec::new();
-        for (b, block) in data.chunks_exact(block_size).enumerate() {
+        for (b, block) in data.chunks(block_size).enumerate() {
             blocks.push(Block::new(
                 if downloaded_bitfield.map(|bf| bf.is_set(b)).unwrap_or(true) {
                     BlockState::Downloaded(block.to_vec())
@@ -99,15 +100,28 @@ impl Piece {
         Self {
             block_size,
             blocks,
-            downloaded_blocks: downloaded_bitfield.map(|bf| bf.num_set()).unwrap_or(0),
+            downloaded_blocks: downloaded_bitfield
+                .map(|bf| bf.num_set())
+                .unwrap_or(data.len().div_ceil(block_size)),
             downloading_blocks: 0,
             verification_failures: 0,
             availability: 0,
             written: false,
             hash,
             length: data.len(),
-            index: None,
+            index,
         }
+    }
+
+    pub fn from_verification(
+        index: Option<usize>,
+        block_size: usize,
+        hash: Hash,
+        data: &[u8],
+    ) -> Self {
+        let mut piece = Self::from_slice(index, block_size, hash, data, None);
+        piece.complete(true);
+        piece
     }
 
     pub fn availability(&self) -> usize {
@@ -248,25 +262,29 @@ impl Piece {
         };
 
         if self.is_downloaded() {
-            if let Some(piece) = self.assemble() {
-                self.downloading_blocks = 0;
-                let correct = self.verify(&piece);
-                if !correct {
-                    self.blocks.fill(Block::default());
-                    self.downloaded_blocks = 0;
-                    self.verification_failures += 1;
-                    return None;
-                }
-                // TODO: we may wanna handle write error gracefully and signal to piece that we should write
-                if write {
-                    self.blocks.fill(Block::new(BlockState::Written));
-                    self.downloaded_blocks = 0;
-                    self.written = true;
-                }
-                return Some(piece);
-            }
+            return self.complete(write);
         }
+        None
+    }
 
+    fn complete(&mut self, write: bool) -> Option<Vec<u8>> {
+        if let Some(piece) = self.assemble() {
+            self.downloading_blocks = 0;
+            let correct = self.verify(&piece);
+            if !correct {
+                self.blocks.fill(Block::default());
+                self.downloaded_blocks = 0;
+                self.verification_failures += 1;
+                return None;
+            }
+            // TODO: we may wanna handle write error gracefully and signal to piece that we should write
+            if write {
+                self.blocks.fill(Block::new(BlockState::Written));
+                self.downloaded_blocks = 0;
+                self.written = true;
+            }
+            return Some(piece);
+        }
         None
     }
 

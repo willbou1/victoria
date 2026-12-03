@@ -34,7 +34,7 @@ while being pleasant on the eyes.
 |---|---|
 | Bootstrapping | ✅ |
 | Peer discovery | ✅ |
-| Maintenance | ❌ |
+| Maintenance | ✅ |
 | Contributing | ✅ |
 
 # Usage

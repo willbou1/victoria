@@ -7,7 +7,7 @@ use sha1::Digest;
 use std::{
     collections::{HashMap, HashSet},
     net::{SocketAddr, SocketAddrV4, SocketAddrV6},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     fs,
@@ -110,6 +110,7 @@ pub struct DHTManager {
 impl DHTManager {
     const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
     const SECRET_INTERVAL: Duration = Duration::from_mins(5);
+    const AUTOSAVE_INTERVAL: Duration = Duration::from_mins(1);
 
     pub async fn new(
         cancel: CancellationToken,
@@ -154,25 +155,29 @@ impl DHTManager {
             let mut secret_interval = tokio::time::interval(Self::SECRET_INTERVAL);
             let mut maintenance_interval = tokio::time::interval(Self::MAINTENANCE_INTERVAL);
             let mut tick_interval = tokio::time::interval(Duration::from_secs(1));
+            let mut autosave_interval = tokio::time::interval(Self::AUTOSAVE_INTERVAL);
             maintenance_interval.tick().await;
             loop {
                 select! {
                     _ = maintenance_interval.tick() => {
                         self.maintain().await?;
                     },
+                    _ = autosave_interval.tick() => {
+                        self.save().await?;
+                    },
                     _ = secret_interval.tick() => {
                         self.previous_secret = Some(self.current_secret);
                         self.current_secret = Secret::random();
                     },
                     _ = tick_interval.tick() => {
-                        self.tick();
+                        self.tick().await;
                     },
                     _ = self.cancel.cancelled() => {
                         self.save().await?;
                         break;
                     },
                     message = self.dht.receive() => match message {
-                        Ok((addr, message, query)) => self.handle_message(addr, message, query).await?,
+                        Ok((addr, message, query_record)) => self.handle_message(addr, message, query_record).await?,
                         Err(e) => {
                             if let Some(e) = e.downcast_ref::<BencodeError>()
                                 && matches!(e.kind, BencodeErrorKind::InvalidValue { .. })
@@ -192,20 +197,31 @@ impl DHTManager {
         }.instrument(span.clone()).await
     }
 
-    fn tick(&mut self) {
+    async fn tick(&mut self) {
         for (_, record) in self.dht.get_timeouts() {
             if let Some(to_id) = record.to_id {
+                warn!("Ping failed for {} {}", to_id, record.addr);
                 match record.addr {
                     SocketAddr::V4(v4) => {
                         self.routing_table_4.fail_addr(&to_id, v4);
-                        if matches!(record.query, Query::Ping) {
-                            self.routing_table_4.ping_failed(&to_id, v4);
+                        if matches!(record.query, Query::Ping)
+                            && let Some(pr) = self.routing_table_4.ping_failed(&to_id, v4)
+                        {
+                            let _ = self
+                                .dht
+                                .query(Some(pr.id), SocketAddr::V4(pr.addr), Query::Ping)
+                                .await;
                         }
                     }
                     SocketAddr::V6(v6) => {
                         self.routing_table_6.fail_addr(&to_id, v6);
-                        if matches!(record.query, Query::Ping) {
-                            self.routing_table_6.ping_failed(&to_id, v6);
+                        if matches!(record.query, Query::Ping)
+                            && let Some(pr) = self.routing_table_6.ping_failed(&to_id, v6)
+                        {
+                            let _ = self
+                                .dht
+                                .query(Some(pr.id), SocketAddr::V6(pr.addr), Query::Ping)
+                                .await;
                         }
                     }
                 }
@@ -264,7 +280,7 @@ impl DHTManager {
     }
 
     async fn maintain(&mut self) -> Result<()> {
-        for inactive in self.routing_table_4.get_maintainable(5) {
+        for inactive in self.routing_table_4.get_maintainable(10) {
             let target = self.id.random_with_prefix_length(inactive);
             debug!("Performing maintenance for {target} of {}", self.id);
             self.discovered_ids.remove(&target);
@@ -282,7 +298,7 @@ impl DHTManager {
                     .await;
             }
         }
-        for inactive in self.routing_table_6.get_maintainable(5) {
+        for inactive in self.routing_table_6.get_maintainable(10) {
             let target = self.id.random_with_prefix_length(inactive);
             debug!("Performing maintenance for {target} of {}", self.id);
             self.discovered_ids.remove(&target);
@@ -336,104 +352,145 @@ impl DHTManager {
         &mut self,
         mut addr: SocketAddr,
         message: Message,
-        query: Option<Query>,
+        query_record: Option<QueryRecord>,
     ) -> Result<()> {
         match message.type_of {
-            MessageType::Query { id, query } => match query {
-                Query::Ping => {
-                    let _ = self
-                        .dht
-                        .respond(&addr, message.transaction_id, Response::PING)
-                        .await;
-                }
-                Query::FindNode { target, want_nodes } => {
-                    let nodes = self.closest_nodes(&target, want_nodes, addr.is_ipv6());
-                    let _ = self
-                        .dht
-                        .respond(&addr, message.transaction_id, Response::find_nodes(nodes))
-                        .await;
-                }
-                Query::GetPeers {
-                    info_hash,
-                    want_nodes,
-                } => {
-                    let token = self.current_secret.token(&addr);
-                    if let Some(knowledge) = self.info_hashes.get(&info_hash) {
+            MessageType::Query { id, query } => {
+                self.add_addr(id, addr).await;
+                match query {
+                    Query::Ping => {
                         let _ = self
                             .dht
-                            .respond(
-                                &addr,
-                                message.transaction_id,
-                                Response::get_peers_values(
-                                    token.into_vec(),
-                                    knowledge.peers.clone(),
-                                ),
-                            )
+                            .respond(&addr, message.transaction_id, Response::PING)
                             .await;
-                    } else {
-                        let nodes = self.closest_nodes(&info_hash, want_nodes, addr.is_ipv6());
+                    }
+                    Query::FindNode { target, want_nodes } => {
+                        let nodes = self.closest_nodes(&target, want_nodes, addr.is_ipv6());
                         let _ = self
                             .dht
-                            .respond(
-                                &addr,
-                                message.transaction_id,
-                                Response::get_peers_nodes(token.into_vec(), nodes),
-                            )
+                            .respond(&addr, message.transaction_id, Response::find_nodes(nodes))
                             .await;
                     }
-                }
-                Query::AnnouncePeer {
-                    implied_port,
-                    info_hash,
-                    port,
-                    token,
-                } => {
-                    if token
-                        .try_into()
-                        .map(|token| {
-                            let token = Secret(token);
-                            token != self.current_secret.token(&addr)
-                                && self
-                                    .previous_secret
-                                    .map(|p| p.token(&addr) != token)
-                                    .unwrap_or(true)
-                        })
-                        .unwrap_or(true)
-                    {
-                        let _ = self
-                            .dht
-                            .error(
-                                &addr,
-                                message.transaction_id,
-                                ErrorCode::Generic,
-                                String::from("Invalid token"),
-                            )
-                            .await;
-                        return Ok(());
+                    Query::GetPeers {
+                        info_hash,
+                        want_nodes,
+                    } => {
+                        let token = self.current_secret.token(&addr);
+                        if let Some(knowledge) = self.info_hashes.get(&info_hash) {
+                            let _ = self
+                                .dht
+                                .respond(
+                                    &addr,
+                                    message.transaction_id,
+                                    Response::get_peers_values(
+                                        token.into_vec(),
+                                        knowledge.peers.clone(),
+                                    ),
+                                )
+                                .await;
+                        } else {
+                            let nodes = self.closest_nodes(&info_hash, want_nodes, addr.is_ipv6());
+                            let _ = self
+                                .dht
+                                .respond(
+                                    &addr,
+                                    message.transaction_id,
+                                    Response::get_peers_nodes(token.into_vec(), nodes),
+                                )
+                                .await;
+                        }
                     }
-                    let entry = self.info_hashes.entry(info_hash).or_default();
-                    if !implied_port {
-                        addr.set_port(port);
+                    Query::AnnouncePeer {
+                        implied_port,
+                        info_hash,
+                        port,
+                        token,
+                    } => {
+                        if token
+                            .try_into()
+                            .map(|token| {
+                                let token = Secret(token);
+                                token != self.current_secret.token(&addr)
+                                    && self
+                                        .previous_secret
+                                        .map(|p| p.token(&addr) != token)
+                                        .unwrap_or(true)
+                            })
+                            .unwrap_or(true)
+                        {
+                            let _ = self
+                                .dht
+                                .error(
+                                    &addr,
+                                    message.transaction_id,
+                                    ErrorCode::Generic,
+                                    String::from("Invalid token"),
+                                )
+                                .await;
+                            return Ok(());
+                        }
+                        let entry = self.info_hashes.entry(info_hash).or_default();
+                        if !implied_port {
+                            addr.set_port(port);
+                        }
+                        entry.peers.insert(addr);
                     }
-                    entry.peers.insert(addr);
+                    _ => {
+                        warn!("Got query {id} {addr}: {query:?}");
+                    }
                 }
-                _ => {
-                    warn!("Got query {id} {addr}: {query:?}");
-                }
-            },
+            }
             MessageType::Response { response, id } => {
+                let Some(query_record) = query_record else {
+                    return Ok(());
+                };
+
                 match addr {
                     SocketAddr::V4(v4) => self.routing_table_4.refresh_addr(&id, v4),
                     SocketAddr::V6(v6) => self.routing_table_6.refresh_addr(&id, v6),
                 }
-                match query.unwrap() {
+                match query_record.query {
                     Query::Ping => {
-                        match addr {
-                            SocketAddr::V4(v4) => self.routing_table_4.ping_succeeded(&id, v4),
-                            SocketAddr::V6(v6) => self.routing_table_6.ping_succeeded(&id, v6),
+                        warn!("Received ping from {} {}", id, addr);
+                        if let Some(to_id) = query_record.to_id
+                            && to_id != id
+                        {
+                            match addr {
+                                SocketAddr::V4(v4) => {
+                                    self.routing_table_4.fail_addr(&to_id, v4);
+                                    if let Some(pr) = self.routing_table_4.ping_failed(&to_id, v4) {
+                                        let _ = self
+                                            .dht
+                                            .query(
+                                                Some(pr.id),
+                                                SocketAddr::V4(pr.addr),
+                                                Query::Ping,
+                                            )
+                                            .await;
+                                    }
+                                }
+                                SocketAddr::V6(v6) => {
+                                    self.routing_table_6.fail_addr(&to_id, v6);
+                                    if let Some(pr) = self.routing_table_6.ping_failed(&to_id, v6) {
+                                        let _ = self
+                                            .dht
+                                            .query(
+                                                Some(pr.id),
+                                                SocketAddr::V6(pr.addr),
+                                                Query::Ping,
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                        } else {
+                            match addr {
+                                SocketAddr::V4(v4) => self.routing_table_4.ping_succeeded(&id, v4),
+                                SocketAddr::V6(v6) => self.routing_table_6.ping_succeeded(&id, v6),
+                            }
                         }
                     }
-                    Query::FindNode { target, want_nodes } => {
+                    Query::FindNode { target, .. } => {
                         if let Some(nodes) = response.nodes {
                             self.find_nodes(id, addr, target, nodes, response.token)
                                 .await?;
@@ -465,7 +522,7 @@ impl DHTManager {
         match addr {
             SocketAddr::V4(v4) => {
                 if let Some(pr) = self.routing_table_4.add_addr(id, v4) {
-                    warn!("PRV4 {pr:?}");
+                    warn!("Created V4 eviction for {} {}", pr.id, pr.addr);
                     let _ = self
                         .dht
                         .query(Some(pr.id), SocketAddr::V4(pr.addr), Query::Ping)
@@ -474,7 +531,7 @@ impl DHTManager {
             }
             SocketAddr::V6(v6) => {
                 if let Some(pr) = self.routing_table_6.add_addr(id, v6) {
-                    warn!("PRV6 {pr:?}");
+                    warn!("Created V6 eviction for {} {}", pr.id, pr.addr);
                     let _ = self
                         .dht
                         .query(Some(pr.id), SocketAddr::V6(pr.addr), Query::Ping)

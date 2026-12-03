@@ -5,6 +5,9 @@ pub trait Point {
 
     fn value(&self) -> usize;
     fn shade(&self) -> f64;
+    fn special(&self) -> bool {
+        false
+    }
 }
 
 pub struct Histogram {
@@ -60,6 +63,10 @@ impl Histogram {
                 .iter()
                 .map(|g| g.iter().map(|p| p.shade()).sum::<f64>() / chunk_size as f64)
                 .collect();
+            let specials: Vec<_> = groups
+                .iter()
+                .map(|g| g.iter().any(|p| p.special()))
+                .collect();
             let bar_width = plot_width / values.len();
             let taken = bar_width * values.len();
             let remaining = plot_width - taken;
@@ -77,11 +84,17 @@ impl Histogram {
 
                 let d_lower = (self.height - 1 - l) * 8;
 
-                for (v, s) in values.iter().zip(shades.iter()) {
-                    let d = (num_div * v).checked_div(max).unwrap_or(0);
+                for ((value, shade), special) in
+                    values.iter().zip(shades.iter()).zip(specials.iter())
+                {
+                    let d = (num_div * value).checked_div(max).unwrap_or(0);
                     let d_sub = (d as i32 - d_lower as i32).clamp(0, 8);
                     let block = BLOCKS[d_sub as usize];
-                    let theme = P::Theme::shade(*s);
+                    let theme = if *special {
+                        P::Theme::SPECIAL
+                    } else {
+                        P::Theme::shade(*shade)
+                    };
                     rendered.push_str(&P::Theme::apply(&theme));
                     rendered.extend(std::iter::repeat_n(block, bar_width));
                     rendered.push_str(&P::Theme::cleanup(&theme));

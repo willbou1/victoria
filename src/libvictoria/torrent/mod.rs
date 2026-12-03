@@ -182,7 +182,7 @@ impl Torrent {
         }
 
         let metadata_piece =
-            Piece::from_slice(METADATA_BLOCK_SIZE, info_hash, &metadata_bytes, None);
+            Piece::from_slice(None, METADATA_BLOCK_SIZE, info_hash, &metadata_bytes, None);
 
         Ok(Some(
             Self::new(
@@ -229,7 +229,7 @@ impl Torrent {
 
             let info_hash = Hash(Sha1::digest(&metadata_bytes).into());
             let metadata_piece =
-                Piece::from_slice(METADATA_BLOCK_SIZE, info_hash, &metadata_bytes, None);
+                Piece::from_slice(None, METADATA_BLOCK_SIZE, info_hash, &metadata_bytes, None);
 
             Self::new(
                 metadata.name.clone(),
@@ -809,7 +809,6 @@ impl Torrent {
                     bit_torrent.id,
                     Peer::new(
                         peer_info.clone(),
-                        tx.clone(),
                         self.progress_tx.clone(),
                         bit_torrent.supports_fast,
                         bit_torrent.supports_dht,

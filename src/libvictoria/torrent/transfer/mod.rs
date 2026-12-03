@@ -16,7 +16,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     sync::{mpsc, watch},
 };
-use tracing::{debug, info, info_span, trace};
+use tracing::{debug, info, warn, info_span, trace};
 
 use crate::libvictoria::{
     bitfield::Bitfield,
@@ -552,10 +552,7 @@ impl Transfer {
         let mut bitfield = Bitfield::new(metadata.num_pieces);
         if fs::try_exists(&path).await? {
             info!("Recovering");
-            let mut file = fs::OpenOptions::new()
-                .read(true)
-                .open(&path)
-                .await?;
+            let mut file = fs::OpenOptions::new().read(true).open(&path).await?;
             let mut bytes = vec![0; metadata.num_pieces.div_ceil(8)];
             file.read_exact(&mut bytes).await?;
             bitfield.set_bytes(&bytes);
@@ -569,6 +566,7 @@ impl Transfer {
                 let mut block_bitfield = Bitfield::new(num_blocks);
                 block_bitfield.set_bytes(&block_buffer);
                 pieces[p] = Some(Piece::from_slice(
+                    Some(p),
                     Self::BLOCK_SIZE,
                     metadata.pieces[p],
                     &Self::read_piece_from_disk(&metadata, torrent_files, p).await?,
@@ -588,13 +586,26 @@ impl Transfer {
             }
         } else {
             for p in 0..metadata.num_pieces {
-                pieces[p] = Some(Piece::new(
-                    Some(p),
-                    Self::BLOCK_SIZE,
-                    metadata.piece_length(p),
-                    metadata.pieces[p],
-                    false,
-                ));
+                if let Ok(data) = Self::read_piece_from_disk(metadata, torrent_files, p).await {
+                    let piece = Piece::from_verification(
+                        Some(p),
+                        Self::BLOCK_SIZE,
+                        metadata.pieces[p],
+                        &data,
+                    );
+                    if piece.is_written() {
+                        bitfield.set(p);
+                    }
+                    pieces[p] = Some(piece);
+                } else {
+                    pieces[p] = Some(Piece::new(
+                        Some(p),
+                        Self::BLOCK_SIZE,
+                        metadata.piece_length(p),
+                        metadata.pieces[p],
+                        false,
+                    ));
+                }
             }
         }
         Ok((pieces.into_iter().filter_map(|p| p).collect(), bitfield))

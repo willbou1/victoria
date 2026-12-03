@@ -98,7 +98,6 @@ impl Peer {
 
     pub fn new(
         info: PeerInfo,
-        tx: mpsc::Sender<Message>,
         progress_tx: watch::Sender<Progress>,
         supports_fast: bool,
         supports_dht: bool,

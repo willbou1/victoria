@@ -27,6 +27,8 @@ impl whodatrow::theme::TableTheme for Theme {
 }
 
 impl whodatrow::theme::HistogramTheme for Theme {
+    const SPECIAL: Self = Self::Base(0x07);
+
     fn shade(level: f64) -> Self {
         if level < 0.25 {
             Self::Base(0x09)

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow};
-use std::{collections::HashMap, path::PathBuf, range::Range};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, range::Range};
 
 use crate::libvictoria::types::*;
 use bencodedit::{BencodeValue, accessor::BencodeAccessor};
@@ -164,6 +164,7 @@ impl Metadata {
 #[derive(Clone)]
 pub struct Metainfo {
     pub announces: Vec<Vec<String>>,
+    pub nodes: Vec<Endpoint>,
 
     pub created_by: Option<String>,
     pub comment: Option<String>,
@@ -173,6 +174,7 @@ impl Metainfo {
     pub fn from_magnet(trackers: Vec<String>) -> Self {
         Self {
             announces: vec![trackers],
+            nodes: Vec::neq(),
             created_by: None,
             comment: None,
         }
@@ -187,11 +189,22 @@ impl Metainfo {
             Ok((
                 Metainfo {
                     announces: match root.optional(b"announce-list")? {
-                        Some(announce_list) => {
-                            announce_list.map_list(|tier| tier.to_string_list())?
-                        }
-                        None => vec![vec![root.required(b"announce")?.to_string()?]],
+                        Some(announce_list) => announce_list.map_list(|tier| {
+                            let urls = tier.to_string_list()?;
+                            if urls.is_empty() {
+                                tier.err_out(anyhow!("Empty tier"))?;
+                            }
+                            Ok(urls)
+                        })?,
+                        None => root
+                            .map_optional(b"announce", |a| Ok(vec![vec![a.to_string()?]]))?
+                            .unwrap_or(Vec::new()),
                     },
+                    nodes: root
+                        .map_optional(b"nodes", |ns| {
+                            ns.map_list(|n| Ok(Endpoint::from_str(n.as_str()?, n.to_integer()?)))
+                        })?
+                        .unwrap_or(Vec::new()),
                     created_by: root.map_optional(b"created by", |c| c.to_string())?,
                     comment: root.map_optional(b"comment", |c| c.to_string())?,
                 },
@@ -210,7 +223,11 @@ impl Metainfo {
                 b"announce".into(),
                 ByteString(self.announces[0][0].as_bytes().to_vec()),
             );
-        } else {
+        } else if !self.announces.is_empty() {
+            root.insert(
+                b"announce".into(),
+                ByteString(self.announces[0][0].as_bytes().to_vec()),
+            );
             root.insert(
                 b"announce-list".into(),
                 List(
@@ -223,6 +240,17 @@ impl Metainfo {
                                     .collect(),
                             )
                         })
+                        .collect(),
+                ),
+            );
+        }
+        if !self.nodes.is_empty() {
+            root.insert(
+                b"nodes".into(),
+                List(
+                    self.nodes
+                        .iter()
+                        .map(|e| List(vec![ByteString(e.host().into()), Integer(e.port() as i64)]))
                         .collect(),
                 ),
             );

@@ -192,6 +192,22 @@ pub enum Endpoint {
     Hostname { host: String, port: u16 },
 }
 
+impl Endpoint {
+    pub fn host(&self) -> String {
+        match self {
+            Self::Hostname { host, .. } => host.to_owned(),
+            Self::Addr(addr) => addr.ip().to_string(),
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        match self {
+            Self::Hostname { port, .. } => *port,
+            Self::Addr(addr) => addr.port(),
+        }
+    }
+}
+
 impl From<std::net::SocketAddr> for Endpoint {
     fn from(addr: std::net::SocketAddr) -> Self {
         Self::Addr(addr)

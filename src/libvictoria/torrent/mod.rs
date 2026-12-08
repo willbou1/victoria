@@ -1,3 +1,4 @@
+
 pub mod control;
 mod peer;
 mod piece;
@@ -131,7 +132,7 @@ impl Torrent {
         let mut pairs = url.query_pairs();
         let xt = pairs
             .find(|(n, _)| n == "xt")
-            .context("magnet link has no trackers")?;
+            .context("magnet link has no infohash")?;
         let dn = pairs
             .find(|(n, _)| n == "dn")
             .context("magnet link has no display name")?;
@@ -153,6 +154,7 @@ impl Torrent {
             Self::new(
                 display_name,
                 info_hash,
+
                 config_rx,
                 dht_tx,
                 Metainfo::from_magnet(trackers),

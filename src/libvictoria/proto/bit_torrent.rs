@@ -276,7 +276,7 @@ impl BitTorrent {
 
             let addrs = peer_info.endpoints.resolve().await?;
 
-            let mut stream = TcpStream::connect(addrs.iter().next().unwrap()).await?;
+            let mut stream = TcpStream::connect(,addrs.iter().next().unwrap()).await?;
             trace!(peer = %name, "Connected");
 
             stream

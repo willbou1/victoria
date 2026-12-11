@@ -174,7 +174,7 @@ impl Metainfo {
     pub fn from_magnet(trackers: Vec<String>) -> Self {
         Self {
             announces: vec![trackers],
-            nodes: Vec::neq(),
+            nodes: Vec::new(),
             created_by: None,
             comment: None,
         }

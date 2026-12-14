@@ -1,0 +1,16 @@
+#+STARTUP: indent overview
+
+* Next steps
+** Implement endgame behaviour in transfer layer
+Modify piece structure to handle multiple downloading peers per block
+when needed
+** Make the torrent layer remember the endpoint it is connected to
+This is to ensure the proper address is sent to the DHT and respect
+ipv4/6 BEP
+** Find out why the DHT maintenance is so unstable
+It even seems to prevent saving the routing tables sometimes
+** Finish uTP handshake and async architecture
+The overall architecture seems promising but it is incomplete
+** Save runtime state of torrent
++ File priorities
++ Sequential or random download

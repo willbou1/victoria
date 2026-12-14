@@ -181,12 +181,17 @@ pub trait Row {
     type Theme: TableTheme;
 
     fn id(&self) -> RowHash;
+    fn revision(&self) -> Option<usize> {
+        None
+    }
+
     fn columns() -> &'static [Column<Self>]
     where
         Self: Sized,
     {
         &[]
     }
+
     fn sub_sections() -> &'static [&'static dyn SubSection<Self>]
     where
         Self: Sized,

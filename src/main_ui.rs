@@ -22,7 +22,7 @@ use tokio::{
     sync::watch,
 };
 
-use crate::config::AppConfig;
+use crate::{config::AppConfig, libvictoria::types::Endpoint};
 
 use super::{
     libvictoria::{TorrentClient, torrent::control::*},
@@ -66,6 +66,12 @@ impl MainUI {
 
             node_id: app_config.dht.id.parse()?,
             dht_port: app_config.dht.port,
+            bootstrap_nodes: app_config
+                .dht
+                .bootstrap_nodes
+                .iter()
+                .map(|n| Endpoint::from_str(&n.host, n.port))
+                .collect(),
         });
 
         Ok(Self {
@@ -182,6 +188,9 @@ impl MainUI {
                     Char('s') => {
                         torrent.toggle_sequential().await;
                     }
+                    Char('v') => {
+                        torrent.verify().await;
+                    }
                     Char('p') => {
                         if let Some((Section::Progress(ProgressSection::Files), file_section)) =
                             section
@@ -233,7 +242,7 @@ impl MainUI {
                 Char('t') => self.key_state = KeyState::ToggleSection,
                 Char('f') => self.key_state = KeyState::FocusSection,
 
-                Char('d') | Char('r') | Char('s') | Char('p') => {
+                Char('d') | Char('r') | Char('s') | Char('p') | Char('v') => {
                     self.handle_torrent_event(event.code).await?;
                 }
                 Esc => self.state.handle_event(TableEvent::UnfocusSection),

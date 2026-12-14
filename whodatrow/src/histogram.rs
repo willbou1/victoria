@@ -44,7 +44,12 @@ impl Histogram {
                         .sum()
                 })
                 .collect();
-            let max = values.iter().copied().max().unwrap_or(0);
+            let max = values
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0)
+                .max(self.max.unwrap_or(0));
             let max_width = max.to_string().len();
             let scale_width = max_width + 3;
             let plot_width = width.saturating_sub(scale_width);

@@ -574,7 +574,8 @@ pub struct DHT {
 }
 
 impl DHT {
-    const TIMEOUT: Duration = Duration::from_secs(5);
+    const TIMEOUT: Duration = Duration::from_secs(3);
+    const TRANSACTION_ID_LENGTH: usize = 4;
 
     fn real_addr(addr: SocketAddr) -> SocketAddr {
         match addr {
@@ -607,7 +608,7 @@ impl DHT {
                 |root, message_type, transaction_id| match message_type {
                     'q' => MessageType::from_bencode(root, addr.is_ipv6()),
                     'r' | 'e' => match self.queries.remove(transaction_id) {
-                        Some(record@QueryRecord { addr: to_addr, .. }) if addr == to_addr => {
+                        Some(record @ QueryRecord { addr: to_addr, .. }) if addr == to_addr => {
                             ret_record = Some(record.clone());
                             MessageType::from_bencode(root, addr.is_ipv6())
                         }
@@ -631,7 +632,7 @@ impl DHT {
         addr: SocketAddr,
         query: Query,
     ) -> Result<TransactionId> {
-        let transaction_id: [u8; 4] = rng().random();
+        let transaction_id: [u8; Self::TRANSACTION_ID_LENGTH] = rng().random();
         self.queries.insert(
             transaction_id.to_vec(),
             QueryRecord::new(to_id, addr, query.clone()),

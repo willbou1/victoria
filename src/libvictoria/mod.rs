@@ -59,6 +59,10 @@ impl TorrentHandle {
         self.command(CommandEvent::ToggleSequential).await;
     }
 
+    pub async fn verify(&self) {
+        self.command(CommandEvent::Verify).await;
+    }
+
     pub async fn set_priority(&self, file_index: usize, priority: FilePriority) {
         self.command(CommandEvent::SetPriority(file_index, priority))
             .await;

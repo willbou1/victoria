@@ -9,6 +9,7 @@ use rand::{
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::SeekFrom,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -16,7 +17,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     sync::{mpsc, watch},
 };
-use tracing::{debug, info, warn, info_span, trace};
+use tracing::{debug, info, info_span, trace, warn};
 
 use crate::libvictoria::{
     bitfield::Bitfield,
@@ -29,10 +30,13 @@ use crate::libvictoria::{
 use connection::Connection;
 use piece_cache::PieceCache;
 
+use super::Event;
+
 pub struct Transfer {
-    metadata: Metadata,
+    metadata: Arc<Metadata>,
     completed: bool,
     info_hash: Hash,
+    tx: mpsc::Sender<Event>,
     tracker_progress_tx: watch::Sender<tracker::Progress>,
     tracker_event_tx: mpsc::Sender<TrackerEvent>,
     progress_tx: watch::Sender<Progress>,
@@ -62,6 +66,7 @@ impl Transfer {
     pub async fn new(
         metadata: Metadata,
         info_hash: Hash,
+        tx: mpsc::Sender<Event>,
         tracker_progress_tx: watch::Sender<tracker::Progress>,
         tracker_event_tx: mpsc::Sender<TrackerEvent>,
         progress_tx: watch::Sender<Progress>,
@@ -118,7 +123,8 @@ impl Transfer {
             torrent_files: files,
             pieces,
             priority_cursor: 0,
-            metadata,
+            metadata: Arc::new(metadata),
+            tx,
             tracker_progress_tx,
             tracker_event_tx,
             progress_tx,
@@ -586,26 +592,19 @@ impl Transfer {
             }
         } else {
             for p in 0..metadata.num_pieces {
-                if let Ok(data) = Self::read_piece_from_disk(metadata, torrent_files, p).await {
-                    let piece = Piece::from_verification(
-                        Some(p),
-                        Self::BLOCK_SIZE,
-                        metadata.pieces[p],
-                        &data,
-                    );
-                    if piece.is_written() {
-                        bitfield.set(p);
-                    }
-                    pieces[p] = Some(piece);
-                } else {
-                    pieces[p] = Some(Piece::new(
-                        Some(p),
-                        Self::BLOCK_SIZE,
-                        metadata.piece_length(p),
-                        metadata.pieces[p],
-                        false,
-                    ));
+                let written = Self::read_piece_from_disk(metadata, torrent_files, p)
+                    .await
+                    .is_ok_and(|data| Piece::verify(&metadata.pieces[p], &data));
+                if written {
+                    bitfield.set(p);
                 }
+                pieces[p] = Some(Piece::new(
+                    Some(p),
+                    Self::BLOCK_SIZE,
+                    metadata.piece_length(p),
+                    metadata.pieces[p],
+                    written,
+                ));
             }
         }
         Ok((pieces.into_iter().filter_map(|p| p).collect(), bitfield))
@@ -784,6 +783,58 @@ impl Transfer {
                 .and_then(|t| t.files.get_mut(index))
                 .map(|f| f.priority = priority);
         });
+    }
+
+    pub async fn start_verification(&self) -> Result<()> {
+        warn!("start verification");
+        let written_pieces: Vec<_> = self
+            .pieces
+            .iter()
+            .enumerate()
+            .filter_map(|(p, piece)| piece.is_written().then_some(p))
+            .collect();
+        let metadata = self.metadata.clone();
+        let mut torrent_files =
+            futures::future::try_join_all(self.torrent_files.iter().map(|file| file.try_clone()))
+                .await?;
+        let tx = self.tx.clone();
+
+        tokio::task::Builder::new()
+            .name("verification")
+            .spawn(async move {
+                let mut incorrect = Vec::with_capacity(written_pieces.len());
+                for p in written_pieces {
+                    if !Self::read_piece_from_disk(&metadata, &mut torrent_files, p)
+                        .await
+                        .is_ok_and(|data| Piece::verify(&metadata.pieces[p], &data))
+                    {
+                        incorrect.push(p);
+                    }
+                }
+                tx.send(Event::VerificationComplete(incorrect)).await
+            })?;
+
+        Ok(())
+    }
+
+    pub fn complete_verification(&mut self, incorrect: Vec<usize>) {
+        warn!("complete verification");
+        for p in incorrect {
+            self.piece_bitfield.unset(p);
+            self.progress_tx.send_modify(|prog| {
+                if let Some(transfer) = &mut prog.transfer {
+                    transfer.piece_bitfield.unset(p);
+                }
+            });
+            self.pieces[p] = Piece::new(
+                Some(p),
+                Self::BLOCK_SIZE,
+                self.metadata.piece_length(p),
+                self.metadata.pieces[p],
+                false,
+            );
+        }
+        self.completed = self.piece_bitfield.is_all_set();
     }
 
     async fn dispatch_requests(&mut self) -> Result<()> {

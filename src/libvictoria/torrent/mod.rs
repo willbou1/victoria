@@ -73,6 +73,7 @@ pub(crate) enum CommandEvent {
     ToggleSequential,
     SetPriority(usize, FilePriority),
     Reload,
+    Verify,
 }
 
 pub(crate) enum Event {
@@ -83,6 +84,8 @@ pub(crate) enum Event {
 
     Connection(ConnectionEvent),
     Command(CommandEvent),
+
+    VerificationComplete(Vec<usize>),
 }
 
 pub struct Torrent {
@@ -313,6 +316,7 @@ impl Torrent {
                 Transfer::new(
                     metadata,
                     info_hash,
+                    tx.clone(),
                     tracker_progress_tx.clone(),
                     tracker_event_tx.clone(),
                     progress_tx.clone(),
@@ -700,6 +704,7 @@ impl Torrent {
                         let mut transfer = Transfer::new(
                             metadata,
                             self.info_hash,
+                            self.peer_tx.clone(),
                             self.tracker_progress_tx.clone(),
                             self.tracker_event_tx.clone(),
                             self.progress_tx.clone(),
@@ -902,6 +907,11 @@ impl Torrent {
                     ))
                     .await;
             }
+            Verify => {
+                if let Some(transfer) = &mut self.transfer {
+                    transfer.start_verification().await?;
+                }
+            }
             SetPriority(index, priority) => {
                 self.transfer
                     .as_ref()
@@ -967,10 +977,10 @@ impl Torrent {
                                         e.resolve().await
                                     }),
                             )
-                                .await
-                                .into_iter()
-                                .filter_map(|a| a.ok())
-                                .collect();
+                            .await
+                            .into_iter()
+                            .filter_map(|a| a.ok())
+                            .collect();
                             let _ = self.dht_tx.send(DHTEvent::FoundNode(addrs)).await;
                         }
 
@@ -1009,6 +1019,10 @@ impl Torrent {
 
             Event::Connection(event) => self.handle_connection_event(event).await?,
             Event::Command(event) => self.handle_command_event(event).await?,
+
+            Event::VerificationComplete(incorrect) => {
+                self.transfer.as_mut().map(|t| t.complete_verification(incorrect));
+            }
         }
 
         self.update_progress();

@@ -19,6 +19,7 @@ pub struct Config {
 
     pub node_id: NodeId,
     pub dht_port: u16,
+    pub bootstrap_nodes: Vec<Endpoint>,
 }
 
 #[derive(Debug)]

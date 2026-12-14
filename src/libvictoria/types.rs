@@ -192,22 +192,6 @@ pub enum Endpoint {
     Hostname { host: String, port: u16 },
 }
 
-impl Endpoint {
-    pub fn host(&self) -> String {
-        match self {
-            Self::Hostname { host, .. } => host.to_owned(),
-            Self::Addr(addr) => addr.ip().to_string(),
-        }
-    }
-
-    pub fn port(&self) -> u16 {
-        match self {
-            Self::Hostname { port, .. } => *port,
-            Self::Addr(addr) => addr.port(),
-        }
-    }
-}
-
 impl From<std::net::SocketAddr> for Endpoint {
     fn from(addr: std::net::SocketAddr) -> Self {
         Self::Addr(addr)
@@ -224,6 +208,20 @@ impl From<std::net::SocketAddrV6> for Endpoint {
     }
 }
 impl Endpoint {
+    pub fn host(&self) -> String {
+        match self {
+            Self::Hostname { host, .. } => host.to_owned(),
+            Self::Addr(addr) => addr.ip().to_string(),
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        match self {
+            Self::Hostname { port, .. } => *port,
+            Self::Addr(addr) => addr.port(),
+        }
+    }
+
     pub fn from_str(s: &str, port: u16) -> Self {
         if let Ok(ip) = IpAddr::from_str(s) {
             Self::Addr(SocketAddr::new(ip, port))
@@ -281,6 +279,15 @@ impl Endpoint {
                 .await?
                 .next()
                 .context("Failed to resolve hostname {host}")?,
+        })
+    }
+
+    pub async fn resolve_all(&self) -> Result<Vec<SocketAddr>> {
+        Ok(match self {
+            Self::Addr(addr) => vec![*addr],
+            Self::Hostname { host, port } => tokio::net::lookup_host((host.as_str(), *port))
+                .await?
+                .collect(),
         })
     }
 }

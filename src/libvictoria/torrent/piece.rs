@@ -113,17 +113,6 @@ impl Piece {
         }
     }
 
-    pub fn from_verification(
-        index: Option<usize>,
-        block_size: usize,
-        hash: Hash,
-        data: &[u8],
-    ) -> Self {
-        let mut piece = Self::from_slice(index, block_size, hash, data, None);
-        piece.complete(true);
-        piece
-    }
-
     pub fn availability(&self) -> usize {
         self.availability
     }
@@ -270,13 +259,17 @@ impl Piece {
     fn complete(&mut self, write: bool) -> Option<Vec<u8>> {
         if let Some(piece) = self.assemble() {
             self.downloading_blocks = 0;
-            let correct = self.verify(&piece);
+            let correct = Self::verify(&self.hash, &piece);
             if !correct {
+                warn!(piece = ?self.index,
+                    "Verification failed");
                 self.blocks.fill(Block::default());
                 self.downloaded_blocks = 0;
                 self.verification_failures += 1;
                 return None;
             }
+            debug!(piece = ?self.index,
+                "Verification passed");
             // TODO: we may wanna handle write error gracefully and signal to piece that we should write
             if write {
                 self.blocks.fill(Block::new(BlockState::Written));
@@ -348,17 +341,9 @@ impl Piece {
         Some(piece)
     }
 
-    fn verify(&self, piece: &[u8]) -> bool {
+    pub fn verify(hash: &Hash, piece: &[u8]) -> bool {
         let actual_hash = Sha1::digest(piece);
-        if actual_hash.as_slice() == self.hash.as_ref() {
-            debug!(piece = ?self.index,
-                "Verification passed");
-            return true;
-        } else {
-            warn!(piece = ?self.index,
-                "Verification failed");
-            return false;
-        }
+        actual_hash.as_slice() == hash.as_ref()
     }
 
     pub fn to_bitfield(&self) -> Bitfield {

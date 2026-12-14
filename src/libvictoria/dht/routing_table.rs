@@ -61,10 +61,16 @@ impl<A: std::hash::Hash + Eq + Copy> Node<A> {
         self.addrs.entry(addr).or_default();
     }
 
-    pub fn refresh_addr(&mut self, addr: A) {
-        self.addrs
-            .entry(addr)
-            .and_modify(|e| e.last_received = Instant::now());
+    pub fn refresh_addr(&mut self, addr: A, id_changed: bool) -> bool {
+        if id_changed {
+            self.addrs.remove(&addr);
+            return self.addrs.is_empty();
+        } else {
+            self.addrs
+                .entry(addr)
+                .and_modify(|e| e.last_received = Instant::now());
+        }
+        false
     }
 
     pub fn fail_addr(&mut self, addr: A) {
@@ -148,7 +154,7 @@ impl<A: std::hash::Hash + Eq + Copy> Bucket<A> {
             exists = true;
         }
         if exists {
-            self.refresh_addr(&id, addr);
+            self.refresh_addr(&id, addr, false);
             return (false, None);
         }
 
@@ -176,9 +182,15 @@ impl<A: std::hash::Hash + Eq + Copy> Bucket<A> {
         (false, None)
     }
 
-    pub fn refresh_addr(&mut self, node_id: &NodeId, addr: A) {
-        if let Some(node) = self.nodes.get_mut(node_id) {
-            node.refresh_addr(addr);
+    pub fn refresh_addr(&mut self, node_id: &NodeId, addr: A, id_changed: bool) {
+        let remove = if let Some(node) = self.nodes.get_mut(node_id) {
+            node.refresh_addr(addr, id_changed)
+        } else {
+            false
+        };
+
+        if remove {
+            self.nodes.remove(node_id);
         }
     }
 
@@ -363,9 +375,9 @@ impl<A: std::hash::Hash + Eq + Copy> RoutingTable<A> {
         self.get_closest_nodes(id, num).into_values().collect()
     }
 
-    pub fn refresh_addr(&mut self, node_id: &NodeId, addr: A) {
+    pub fn refresh_addr(&mut self, node_id: &NodeId, addr: A, id_changed: bool) {
         self.get_bucket_mut(node_id)
-            .map(|b| b.refresh_addr(node_id, addr));
+            .map(|b| b.refresh_addr(node_id, addr, id_changed));
     }
 
     pub fn fail_addr(&mut self, node_id: &NodeId, addr: A) {

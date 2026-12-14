@@ -7,6 +7,7 @@ use tokio::fs;
 use crate::libvictoria::types::*;
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub download_path: PathBuf,
     pub data_path: PathBuf,
@@ -15,23 +16,34 @@ pub struct AppConfig {
     pub dht: DHTConfig,
 }
 
+impl Default for AppConfig {
+    fn default() -> Self {
+        let base_dirs = BaseDirs::new();
+        let user_dirs = UserDirs::new();
+
+        Self {
+            data_path: base_dirs
+                .map(|dirs| dirs.data_dir().join("victoria").join("torrents"))
+                .unwrap_or_else(|| PathBuf::from("./victoria/torrents")),
+
+            download_path: user_dirs
+                .and_then(|dirs| dirs.download_dir().map(|p| p.join("victoria")))
+                .unwrap_or_else(|| PathBuf::from("./victoria/downloads")),
+
+            bit_torrent: BitTorrentConfig::default(),
+            dht: DHTConfig::default(),
+        }
+    }
+}
+
 impl AppConfig {
     pub async fn read() -> Result<Self> {
-        let base_dirs = BaseDirs::new().context("Can't get base directories")?;
-        let user_dirs = UserDirs::new().context("Can't get user directories")?;
-        let config_path = base_dirs.config_dir().join("victoria").join("config.toml");
+        let config_path = BaseDirs::new()
+            .map(|dirs| dirs.config_dir().join("victoria").join("config.toml"))
+            .unwrap_or_else(|| PathBuf::from("./victoria/config.toml"));
         fs::create_dir_all(&config_path.parent().unwrap()).await?;
         if !fs::try_exists(&config_path).await? {
-            let config = AppConfig {
-                data_path: base_dirs.data_dir().join("victoria").join("torrents"),
-                download_path: user_dirs
-                    .download_dir()
-                    .context("Can't find download directory")?
-                    .join("victoria"),
-                bit_torrent: BitTorrentConfig::default(),
-                dht: DHTConfig::default(),
-            };
-            return Ok(config);
+            return Ok(AppConfig::default());
         }
         let config_buffer = fs::read_to_string(config_path).await?;
         let config = toml::from_str(&config_buffer)?;
@@ -51,6 +63,7 @@ impl AppConfig {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
 pub struct BitTorrentConfig {
     pub id: String,
     pub port: u16,
@@ -70,8 +83,16 @@ impl Default for BitTorrentConfig {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
 pub struct DHTConfig {
     pub id: String,
+    pub port: u16,
+    pub bootstrap_nodes: Vec<DHTConfigNode>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct DHTConfigNode {
+    pub host: String,
     pub port: u16,
 }
 
@@ -80,6 +101,36 @@ impl Default for DHTConfig {
         Self {
             id: NodeId::random().to_string(),
             port: 6881,
+            bootstrap_nodes: vec![
+                DHTConfigNode {
+                    host: String::from("router.utorrent.com"),
+                    port: 6881,
+                },
+                DHTConfigNode {
+                    host: String::from("router.bittorrent.com"),
+                    port: 6881,
+                },
+                DHTConfigNode {
+                    host: String::from("router.bitcomet.com"),
+                    port: 6881,
+                },
+                DHTConfigNode {
+                    host: String::from("router.magnets.im"),
+                    port: 6881,
+                },
+                DHTConfigNode {
+                    host: String::from("router.silotis.us"),
+                    port: 6881,
+                },
+                DHTConfigNode {
+                    host: String::from("dht.libtorrent.org"),
+                    port: 25401,
+                },
+                DHTConfigNode {
+                    host: String::from("dht.aelitis.com"),
+                    port: 6881,
+                },
+            ],
         }
     }
 }

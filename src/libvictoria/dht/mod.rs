@@ -152,6 +152,21 @@ impl DHTManager {
         let span = info_span!("DHT");
         let _enter = span.enter();
         async {
+            let bootstrap_nodes = self.config_rx.borrow().bootstrap_nodes.clone();
+            let addrs: HashSet<_> = futures::future::join_all(
+                bootstrap_nodes
+                    .into_iter()
+                    .map(|e| async move {
+                        e.resolve_all().await
+                    }),
+            )
+            .await
+            .into_iter()
+            .filter_map(|a| a.ok())
+            .flatten()
+            .collect();
+            let _ = self.tx.send(DHTEvent::FoundNode(addrs)).await;
+
             let mut secret_interval = tokio::time::interval(Self::SECRET_INTERVAL);
             let mut maintenance_interval = tokio::time::interval(Self::MAINTENANCE_INTERVAL);
             let mut tick_interval = tokio::time::interval(Duration::from_secs(1));
@@ -200,28 +215,29 @@ impl DHTManager {
     async fn tick(&mut self) {
         for (_, record) in self.dht.get_timeouts() {
             if let Some(to_id) = record.to_id {
-                warn!("Ping failed for {} {}", to_id, record.addr);
                 match record.addr {
                     SocketAddr::V4(v4) => {
                         self.routing_table_4.fail_addr(&to_id, v4);
-                        if matches!(record.query, Query::Ping)
-                            && let Some(pr) = self.routing_table_4.ping_failed(&to_id, v4)
-                        {
-                            let _ = self
-                                .dht
-                                .query(Some(pr.id), SocketAddr::V4(pr.addr), Query::Ping)
-                                .await;
+                        if matches!(record.query, Query::Ping) {
+                            warn!("Ping failed for {} {}", to_id, record.addr);
+                            if let Some(pr) = self.routing_table_4.ping_failed(&to_id, v4) {
+                                let _ = self
+                                    .dht
+                                    .query(Some(pr.id), SocketAddr::V4(pr.addr), Query::Ping)
+                                    .await;
+                            }
                         }
                     }
                     SocketAddr::V6(v6) => {
                         self.routing_table_6.fail_addr(&to_id, v6);
-                        if matches!(record.query, Query::Ping)
-                            && let Some(pr) = self.routing_table_6.ping_failed(&to_id, v6)
-                        {
-                            let _ = self
-                                .dht
-                                .query(Some(pr.id), SocketAddr::V6(pr.addr), Query::Ping)
-                                .await;
+                        if matches!(record.query, Query::Ping) {
+                            warn!("Ping failed for {} {}", to_id, record.addr);
+                            if let Some(pr) = self.routing_table_6.ping_failed(&to_id, v6) {
+                                let _ = self
+                                    .dht
+                                    .query(Some(pr.id), SocketAddr::V6(pr.addr), Query::Ping)
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -445,20 +461,29 @@ impl DHTManager {
                     return Ok(());
                 };
 
+                let id_changed = query_record.to_id.is_some_and(|to_id| to_id != id);
+                let expected_id = query_record.to_id.unwrap_or(id);
+
                 match addr {
-                    SocketAddr::V4(v4) => self.routing_table_4.refresh_addr(&id, v4),
-                    SocketAddr::V6(v6) => self.routing_table_6.refresh_addr(&id, v6),
+                    SocketAddr::V4(v4) => {
+                        self.routing_table_4
+                            .refresh_addr(&expected_id, v4, id_changed)
+                    }
+                    SocketAddr::V6(v6) => {
+                        self.routing_table_6
+                            .refresh_addr(&expected_id, v6, id_changed)
+                    }
                 }
                 match query_record.query {
                     Query::Ping => {
                         warn!("Received ping from {} {}", id, addr);
-                        if let Some(to_id) = query_record.to_id
-                            && to_id != id
-                        {
+                        if id_changed {
                             match addr {
                                 SocketAddr::V4(v4) => {
-                                    self.routing_table_4.fail_addr(&to_id, v4);
-                                    if let Some(pr) = self.routing_table_4.ping_failed(&to_id, v4) {
+                                    self.routing_table_4.fail_addr(&expected_id, v4);
+                                    if let Some(pr) =
+                                        self.routing_table_4.ping_failed(&expected_id, v4)
+                                    {
                                         let _ = self
                                             .dht
                                             .query(
@@ -470,8 +495,10 @@ impl DHTManager {
                                     }
                                 }
                                 SocketAddr::V6(v6) => {
-                                    self.routing_table_6.fail_addr(&to_id, v6);
-                                    if let Some(pr) = self.routing_table_6.ping_failed(&to_id, v6) {
+                                    self.routing_table_6.fail_addr(&expected_id, v6);
+                                    if let Some(pr) =
+                                        self.routing_table_6.ping_failed(&expected_id, v6)
+                                    {
                                         let _ = self
                                             .dht
                                             .query(
